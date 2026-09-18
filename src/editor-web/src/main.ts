@@ -19,8 +19,7 @@ import {
   groupSnapshotsByDay,
   replaceAllInMarkdown,
   replaceHitInMarkdown,
-  simpleLineDiff,
-  type SearchHit
+  simpleLineDiff
 } from './editor/search';
 import { appendImageMarkdown, firstImageFile, uploadImageFile } from './imageUpload';
 
@@ -2119,20 +2118,36 @@ function renderHistoryOverlay(): string {
   </div>`;
 }
 
-function currentSearchHits(): SearchHit[] {
-  return findInMarkdown(getCurrentMarkdown(), state.searchQuery, 500, state.searchCase);
+// ---- Search highlighting: mark every match, keep focus in the find input ----
+const FIND_HL = 'mh-find';
+const FIND_HL_CURRENT = 'mh-find-current';
+
+type HighlightRegistry = { set(key: string, value: object): void; delete(key: string): void };
+function highlightRegistry(): HighlightRegistry | null {
+  const css = (globalThis as { CSS?: { highlights?: unknown } }).CSS;
+  return (css?.highlights as HighlightRegistry | undefined) ?? null;
+}
+function makeHighlight(ranges: Range[]): object | null {
+  const ctor = (globalThis as { Highlight?: new (...r: Range[]) => object }).Highlight;
+  return ctor ? new ctor(...ranges) : null;
 }
 
-function jumpToTextOccurrence(root: Element, query: string, occurrence: number, caseSensitive: boolean): boolean {
-  if (!query) {
-    return false;
-  }
+/** Rendered-text root for the current view (rich → editable, split → preview). */
+function findDomRoot(): Element | null {
+  if (state.mode === 'rich') return document.querySelector('.milkdown-host .ProseMirror');
+  if (state.mode === 'split') return document.querySelector('[data-preview]');
+  return null;
+}
+
+/** All rendered-text matches in `root` as live Ranges (skips code / editor chrome). */
+function collectDomMatches(root: Element, query: string, caseSensitive: boolean): Range[] {
+  const ranges: Range[] = [];
+  if (!query) return ranges;
   const needle = caseSensitive ? query : query.toLowerCase();
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let seen = 0;
   let node: Node | null;
   while ((node = walker.nextNode())) {
-    if (node.parentElement?.closest('pre, .cm-editor, .milkdown-slash-menu')) {
+    if (node.parentElement?.closest('pre, .cm-editor, .milkdown-slash-menu, [data-milkdown-menu]')) {
       continue;
     }
     const raw = node.textContent ?? '';
@@ -2140,71 +2155,116 @@ function jumpToTextOccurrence(root: Element, query: string, occurrence: number, 
     let from = 0;
     while (from < hay.length) {
       const at = hay.indexOf(needle, from);
-      if (at < 0) {
-        break;
-      }
-      if (seen === occurrence) {
-        const range = document.createRange();
-        range.setStart(node, at);
-        range.setEnd(node, Math.min(raw.length, at + query.length));
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        const el = node.parentElement;
-        if (el) {
-          scrollHeadingIntoEditor(el);
-        }
-        return true;
-      }
-      seen += 1;
+      if (at < 0) break;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, Math.min(raw.length, at + query.length));
+      ranges.push(range);
       from = at + Math.max(1, needle.length);
+      if (ranges.length >= 5000) return ranges;
     }
   }
-  return false;
+  return ranges;
 }
 
-function revealSearchHit(hit: SearchHit): void {
-  if ((state.mode === 'src' || state.mode === 'split') && source) {
-    source.jumpToRange(hit.from, hit.to);
+/** Count of matches in the active view — drives the find bar's n/N. */
+let findViewCount = 0;
+
+function clearFindHighlights(): void {
+  const reg = highlightRegistry();
+  reg?.delete(FIND_HL);
+  reg?.delete(FIND_HL_CURRENT);
+  source?.setSearch('', false, -1);
+}
+
+/** Recompute + paint all-match highlights for the current view. Optionally scrolls
+ *  the active match into view. Never moves focus — the find input keeps it. */
+function refreshFindHighlights(reveal: boolean): void {
+  const query = state.searchQuery;
+  const cs = state.searchCase;
+  const hasSource = (state.mode === 'src' || state.mode === 'split') && !!source;
+  const hasDom = state.mode === 'rich' || state.mode === 'split';
+
+  // Source pane (src / split) → CodeMirror decorations (survive viewport virtualization).
+  if (hasSource && source) {
+    const hits = query ? findInMarkdown(getCurrentMarkdown(), query, 5000, cs) : [];
+    findViewCount = hits.length;
+    state.searchIndex = hits.length
+      ? ((state.searchIndex % hits.length) + hits.length) % hits.length
+      : 0;
+    const cur = hits[state.searchIndex];
+    source.setSearch(query, cs, cur ? cur.from : -1);
+    if (reveal && cur) source.revealRange(cur.from, cur.to);
   }
-  if (state.mode === 'rich' || state.mode === 'split') {
-    const root =
-      state.mode === 'rich'
-        ? document.querySelector('.milkdown-host .ProseMirror')
-        : document.querySelector('[data-preview]');
-    if (root) {
-      jumpToTextOccurrence(root, state.searchQuery, hit.index, state.searchCase);
+
+  // Rendered pane (rich / split preview) → CSS Custom Highlight API.
+  if (hasDom) {
+    const root = findDomRoot();
+    const ranges = root && query ? collectDomMatches(root, query, cs) : [];
+    if (!hasSource) {
+      findViewCount = ranges.length;
+      state.searchIndex = ranges.length
+        ? ((state.searchIndex % ranges.length) + ranges.length) % ranges.length
+        : 0;
+    }
+    const idx = ranges.length ? Math.min(state.searchIndex, ranges.length - 1) : 0;
+    const reg = highlightRegistry();
+    if (reg) {
+      reg.delete(FIND_HL);
+      reg.delete(FIND_HL_CURRENT);
+      if (ranges.length) {
+        const rest = makeHighlight(ranges.filter((_, i) => i !== idx));
+        const current = ranges[idx] ? makeHighlight([ranges[idx]!]) : null;
+        if (rest) reg.set(FIND_HL, rest);
+        if (current) reg.set(FIND_HL_CURRENT, current);
+      }
+    }
+    if (reveal && !hasSource && ranges.length) {
+      ranges[idx]?.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
   }
+}
+
+/** Recompute highlights (optionally reveal current) and refresh the bar's chrome. */
+function runFind(reveal: boolean): void {
+  refreshFindHighlights(reveal);
+  const bar = app.querySelector<HTMLElement>('[data-find-bar]');
+  if (bar) updateFindBarStats(bar);
 }
 
 function updateFindBarStats(bar: HTMLElement): void {
-  const hits = state.searchQuery ? currentSearchHits() : [];
-  if (hits.length) {
-    state.searchIndex = ((state.searchIndex % hits.length) + hits.length) % hits.length;
-  } else {
-    state.searchIndex = 0;
-  }
   const count = bar.querySelector('[data-find-count]');
   if (count) {
-    count.textContent = !state.searchQuery ? '' : hits.length ? `${state.searchIndex + 1}/${hits.length}` : '0/0';
+    count.textContent = !state.searchQuery
+      ? ''
+      : findViewCount
+        ? `${state.searchIndex + 1}/${findViewCount}`
+        : '0/0';
   }
   bar.querySelector('[data-find-case]')?.classList.toggle('on', state.searchCase);
+  bar.querySelector('[data-find-toggle-replace]')?.classList.toggle('on', state.searchReplace);
   bar.classList.toggle('has-replace', state.searchReplace);
 }
 
 function bindFindBar(bar: HTMLElement): void {
   const queryInput = bar.querySelector<HTMLInputElement>('[data-find-query]');
   const replaceInput = bar.querySelector<HTMLInputElement>('[data-find-replace]');
-  queryInput?.addEventListener('input', () => {
-    state.searchQuery = queryInput.value;
+  // IME: don't re-search mid-composition, only on the committed text.
+  let composing = false;
+  const onQuery = () => {
+    state.searchQuery = queryInput?.value ?? '';
     state.searchIndex = 0;
-    updateFindBarStats(bar);
-    const hits = currentSearchHits();
-    if (hits[0]) {
-      revealSearchHit(hits[0]);
-      queryInput.focus();
-    }
+    runFind(true); // paint all matches + scroll the first into view — focus stays here
+  };
+  queryInput?.addEventListener('compositionstart', () => {
+    composing = true;
+  });
+  queryInput?.addEventListener('compositionend', () => {
+    composing = false;
+    onQuery();
+  });
+  queryInput?.addEventListener('input', () => {
+    if (!composing) onQuery();
   });
   replaceInput?.addEventListener('input', () => {
     state.replaceQuery = replaceInput.value;
@@ -2220,7 +2280,8 @@ function bindFindBar(bar: HTMLElement): void {
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
       event.stopPropagation();
-      replaceCurrentHit();
+      if (event.shiftKey) replaceAllHits();
+      else replaceCurrentHit();
     }
   });
   bar.querySelector('[data-find-next]')?.addEventListener('click', () => findStep(1));
@@ -2228,11 +2289,15 @@ function bindFindBar(bar: HTMLElement): void {
   bar.querySelector('[data-find-case]')?.addEventListener('click', () => {
     state.searchCase = !state.searchCase;
     state.searchIndex = 0;
-    updateFindBarStats(bar);
-    const hits = currentSearchHits();
-    if (hits[0]) {
-      revealSearchHit(hits[0]);
-    }
+    runFind(true);
+    queryInput?.focus();
+  });
+  bar.querySelector('[data-find-toggle-replace]')?.addEventListener('click', () => {
+    state.searchReplace = !state.searchReplace;
+    bar.classList.toggle('has-replace', state.searchReplace);
+    bar.querySelector('[data-find-toggle-replace]')?.classList.toggle('on', state.searchReplace);
+    if (state.searchReplace) bar.querySelector<HTMLInputElement>('[data-find-replace]')?.focus();
+    else queryInput?.focus();
   });
   bar.querySelector('[data-find-close]')?.addEventListener('click', () => closeFindBar());
   bar.querySelector('[data-find-replace-one]')?.addEventListener('click', () => replaceCurrentHit());
@@ -2251,6 +2316,7 @@ function ensureFindBar(): HTMLElement | null {
     bar.dataset.findBar = '';
     bar.innerHTML = `
       <div class="find-bar-row">
+        <button type="button" class="find-icon-btn find-toggle" data-find-toggle-replace title="替换 Ctrl+H" aria-label="切换替换">›</button>
         <input data-find-query type="text" placeholder="查找" spellcheck="false" />
         <span class="find-count" data-find-count></span>
         <button type="button" class="find-icon-btn" data-find-prev title="上一个 Shift+F3">↑</button>
@@ -2260,8 +2326,8 @@ function ensureFindBar(): HTMLElement | null {
       </div>
       <div class="find-bar-row find-replace-row">
         <input data-find-replace type="text" placeholder="替换为" spellcheck="false" />
-        <button type="button" class="find-text-btn" data-find-replace-one>替换</button>
-        <button type="button" class="find-text-btn" data-find-replace-all>全部</button>
+        <button type="button" class="find-text-btn" data-find-replace-one title="替换当前 Enter">替换</button>
+        <button type="button" class="find-text-btn" data-find-replace-all title="全部替换 Shift+Enter">全部</button>
       </div>`;
     host.appendChild(bar);
     bindFindBar(bar);
@@ -2280,6 +2346,7 @@ function ensureFindBar(): HTMLElement | null {
 
 function closeFindBar(): void {
   state.searchOpen = false;
+  clearFindHighlights();
   app.querySelector('[data-find-bar]')?.remove();
 }
 
@@ -2291,22 +2358,25 @@ function openFindBar(replace: boolean): void {
     state.paletteOpen = false;
     app.querySelector('[data-palette]')?.remove();
   }
+  const seedSelection = window.getSelection()?.toString().trim();
   state.searchOpen = true;
   if (replace) {
     state.searchReplace = true;
   } else if (!app.querySelector('[data-find-bar]')) {
     state.searchReplace = false;
   }
+  // Prefill the query from the current selection (like most editors).
+  if (seedSelection && seedSelection.length <= 200 && !seedSelection.includes('\n')) {
+    state.searchQuery = seedSelection;
+    state.searchIndex = 0;
+  }
   const bar = ensureFindBar();
   const focusReplace = replace && Boolean(state.searchQuery);
   const input = bar?.querySelector<HTMLInputElement>(focusReplace ? '[data-find-replace]' : '[data-find-query]');
   input?.focus();
   input?.select();
-  const hits = currentSearchHits();
-  if (hits[state.searchIndex]) {
-    revealSearchHit(hits[state.searchIndex]!);
-    input?.focus();
-  }
+  runFind(true);
+  input?.focus();
 }
 
 function findStep(delta: number): void {
@@ -2314,20 +2384,15 @@ function findStep(delta: number): void {
     openFindBar(false);
     return;
   }
-  const hits = currentSearchHits();
-  if (!hits.length) {
+  if (!findViewCount) {
+    refreshFindHighlights(false);
+  }
+  if (!findViewCount) {
     ensureFindBar();
     return;
   }
-  state.searchIndex = (state.searchIndex + delta + hits.length) % hits.length;
-  const bar = ensureFindBar();
-  if (bar) {
-    updateFindBarStats(bar);
-  }
-  const hit = hits[state.searchIndex];
-  if (hit) {
-    revealSearchHit(hit);
-  }
+  state.searchIndex = (state.searchIndex + delta + findViewCount) % findViewCount;
+  runFind(true);
 }
 
 function replaceCurrentHit(): void {
@@ -2335,8 +2400,8 @@ function replaceCurrentHit(): void {
     return;
   }
   const md = getCurrentMarkdown();
-  const hits = findInMarkdown(md, state.searchQuery, 500, state.searchCase);
-  const hit = hits[state.searchIndex] ?? hits[0];
+  const hits = findInMarkdown(md, state.searchQuery, 5000, state.searchCase);
+  const hit = hits[Math.min(state.searchIndex, Math.max(0, hits.length - 1))] ?? hits[0];
   if (!hit) {
     showToast('无匹配');
     return;
@@ -2344,16 +2409,14 @@ function replaceCurrentHit(): void {
   const next = replaceHitInMarkdown(md, hit, state.replaceQuery);
   setMarkdown(next, { dirty: true });
   renderStatusAndOutline();
-  const remaining = findInMarkdown(next, state.searchQuery, 500, state.searchCase);
-  state.searchIndex = Math.min(hit.index, Math.max(0, remaining.length - 1));
-  const bar = ensureFindBar();
-  if (bar) {
-    updateFindBarStats(bar);
-  }
-  const follow = remaining[state.searchIndex];
-  if (follow) {
-    window.setTimeout(() => revealSearchHit(follow), 40);
-  }
+  const remaining = findInMarkdown(next, state.searchQuery, 5000, state.searchCase);
+  state.searchIndex = remaining.length ? Math.min(hit.index, remaining.length - 1) : 0;
+  runFind(true);
+  // rich mode re-renders content asynchronously — re-paint highlights once it settles
+  window.setTimeout(() => {
+    if (state.searchOpen) runFind(true);
+  }, 90);
+  app.querySelector<HTMLInputElement>('[data-find-query]')?.focus();
 }
 
 function replaceAllHits(): void {
@@ -2369,11 +2432,12 @@ function replaceAllHits(): void {
   setMarkdown(next, { dirty: true });
   renderStatusAndOutline();
   state.searchIndex = 0;
-  const bar = ensureFindBar();
-  if (bar) {
-    updateFindBarStats(bar);
-  }
+  runFind(false);
+  window.setTimeout(() => {
+    if (state.searchOpen) runFind(false);
+  }, 90);
   showToast(`已替换 ${count} 处`);
+  app.querySelector<HTMLInputElement>('[data-find-query]')?.focus();
 }
 
 function renderPalette(): string {
@@ -3400,6 +3464,12 @@ function render(): void {
   bindAiPanel();
   if (state.searchOpen) {
     ensureFindBar();
+    // Re-render rebuilt the editor DOM — re-paint highlights (deferred once for the
+    // rich editor's async remount).
+    runFind(false);
+    window.setTimeout(() => {
+      if (state.searchOpen) runFind(false);
+    }, 140);
   }
   const preview = app.querySelector('[data-preview]');
   if (preview) {

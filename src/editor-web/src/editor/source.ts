@@ -1,8 +1,10 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { EditorState } from '@codemirror/state';
+import { EditorState, StateEffect, StateField } from '@codemirror/state';
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -18,10 +20,80 @@ export type SourceEditor = {
   focus: () => void;
   jumpToLine: (line: number) => void;
   jumpToRange: (from: number, to: number) => void;
+  /** Scroll a range into view WITHOUT stealing focus or changing the selection. */
+  revealRange: (from: number, to: number) => void;
+  /** Highlight every match of `query`; `currentFrom` marks the active one (-1 = none). */
+  setSearch: (query: string, caseSensitive: boolean, currentFrom: number) => void;
   getSelection: () => string;
   replaceSelection: (text: string) => void;
   destroy: () => void;
 };
+
+// ---- search-match highlighting (decorations survive CodeMirror's viewport virtualization) ----
+const setSearchEffect = StateEffect.define<{ query: string; caseSensitive: boolean; currentFrom: number }>();
+const matchMark = Decoration.mark({ class: 'cm-find-match' });
+const currentMark = Decoration.mark({ class: 'cm-find-current' });
+
+function buildSearchDeco(
+  docText: string,
+  query: string,
+  caseSensitive: boolean,
+  currentFrom: number
+): DecorationSet {
+  if (!query) {
+    return Decoration.none;
+  }
+  const hay = caseSensitive ? docText : docText.toLowerCase();
+  const needle = caseSensitive ? query : query.toLowerCase();
+  const ranges: ReturnType<typeof matchMark.range>[] = [];
+  let from = 0;
+  while (from <= hay.length) {
+    const at = hay.indexOf(needle, from);
+    if (at < 0) {
+      break;
+    }
+    const mark = at === currentFrom ? currentMark : matchMark;
+    ranges.push(mark.range(at, at + query.length));
+    from = at + Math.max(1, needle.length);
+    if (ranges.length > 5000) {
+      break;
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+type SearchDecoState = {
+  query: string;
+  caseSensitive: boolean;
+  currentFrom: number;
+  deco: DecorationSet;
+};
+
+const searchField = StateField.define<SearchDecoState>({
+  create: () => ({ query: '', caseSensitive: false, currentFrom: -1, deco: Decoration.none }),
+  update(value, tr) {
+    let { query, caseSensitive, currentFrom } = value;
+    let dirty = false;
+    for (const effect of tr.effects) {
+      if (effect.is(setSearchEffect)) {
+        query = effect.value.query;
+        caseSensitive = effect.value.caseSensitive;
+        currentFrom = effect.value.currentFrom;
+        dirty = true;
+      }
+    }
+    if (dirty || (tr.docChanged && query)) {
+      return {
+        query,
+        caseSensitive,
+        currentFrom,
+        deco: buildSearchDeco(tr.state.doc.toString(), query, caseSensitive, currentFrom)
+      };
+    }
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field, (value) => value.deco)
+});
 
 const lightHighlight = HighlightStyle.define([
   { tag: tags.heading, fontWeight: '700', color: '#1f2023' },
@@ -117,6 +189,7 @@ export function mountSourceEditor(
         syntaxHighlighting(dark ? darkHighlight : lightHighlight),
         themeExtension(dark),
         placeholder('开始书写 Markdown…'),
+        searchField,
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
         EditorView.updateListener.of((update) => {
           if (suppress || !update.docChanged) {
@@ -162,6 +235,16 @@ export function mountSourceEditor(
         effects: EditorView.scrollIntoView(f, { y: 'center', yMargin: 60 })
       });
       view.focus();
+    },
+    revealRange: (from: number, to: number) => {
+      const doc = view.state.doc;
+      const f = Math.max(0, Math.min(from, doc.length));
+      void to;
+      // Scroll only — no selection change, no focus() — so the find input keeps focus.
+      view.dispatch({ effects: EditorView.scrollIntoView(f, { y: 'center', yMargin: 60 }) });
+    },
+    setSearch: (query: string, caseSensitive: boolean, currentFrom: number) => {
+      view.dispatch({ effects: setSearchEffect.of({ query, caseSensitive, currentFrom }) });
     },
     getSelection: () => {
       const sel = view.state.selection.main;

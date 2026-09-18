@@ -1871,6 +1871,34 @@
   background: rgba(157, 140, 240, 0.12);
   border-color: var(--border);
 }
+/* Replace-row expander chevron */
+.find-toggle {
+  transition: transform 0.12s ease;
+  font-size: 15px;
+}
+.find-toggle.on {
+  transform: rotate(90deg);
+}
+
+/* Highlight every search match. Colors are theme-agnostic (readable on light
+   and dark). Rich + preview panes use the CSS Custom Highlight API; the source
+   (CodeMirror) pane uses .cm-find-* decoration classes. */
+::highlight(mh-find) {
+  background-color: rgba(250, 190, 20, 0.42);
+}
+::highlight(mh-find-current) {
+  background-color: #ff9130;
+  color: #16130c;
+}
+.cm-find-match {
+  background-color: rgba(250, 190, 20, 0.34);
+  border-radius: 2px;
+}
+.cm-find-current {
+  background-color: #ff9130;
+  color: #16130c;
+  border-radius: 2px;
+}
 
 /* Search / history extras */
 .search-input {
