@@ -2249,23 +2249,18 @@ function updateFindBarStats(bar: HTMLElement): void {
 function bindFindBar(bar: HTMLElement): void {
   const queryInput = bar.querySelector<HTMLInputElement>('[data-find-query]');
   const replaceInput = bar.querySelector<HTMLInputElement>('[data-find-replace]');
-  // IME: don't re-search mid-composition, only on the committed text.
-  let composing = false;
   const onQuery = () => {
     state.searchQuery = queryInput?.value ?? '';
     state.searchIndex = 0;
     runFind(true); // paint all matches + scroll the first into view — focus stays here
   };
-  queryInput?.addEventListener('compositionstart', () => {
-    composing = true;
+  // IME: search only committed text. Skip input events fired mid-composition
+  // (event.isComposing), then run once on compositionend. Reading the event's own
+  // isComposing (rather than a flag) can't get stuck if compositionend misfires.
+  queryInput?.addEventListener('input', (event) => {
+    if (!(event as InputEvent).isComposing) onQuery();
   });
-  queryInput?.addEventListener('compositionend', () => {
-    composing = false;
-    onQuery();
-  });
-  queryInput?.addEventListener('input', () => {
-    if (!composing) onQuery();
-  });
+  queryInput?.addEventListener('compositionend', () => onQuery());
   replaceInput?.addEventListener('input', () => {
     state.replaceQuery = replaceInput.value;
   });
@@ -3479,6 +3474,14 @@ function render(): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  // Never let global shortcuts fire mid-IME-composition (Chinese/Japanese/…) — this
+  // capture-phase handler would otherwise hijack the keys the IME needs: Esc to
+  // cancel a candidate would close the find bar, Space/Enter/digits to commit or
+  // pick candidates would trigger app actions. keyCode 229 is Chromium's "IME is
+  // processing" sentinel (covers the first keystroke, before isComposing flips true).
+  if (event.isComposing || event.keyCode === 229) {
+    return;
+  }
   const mod = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
   if (event.key === 'F3') {
