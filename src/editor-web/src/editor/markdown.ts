@@ -1,4 +1,5 @@
 import { getCachedAssetDataUrl } from './assets';
+import { tr } from '../i18n';
 
 export const DOC_ASSET_ORIGIN = 'https://doc.mahodown.local';
 
@@ -586,29 +587,34 @@ function isHrLine(line: string): boolean {
   return /^(\*\s*){3,}$|^(-\s*){3,}$|^(_\s*){3,}$|^\s*---+\s*$|^\s*\*\*\*+\s*$|^\s*___+\s*$/.test(line);
 }
 
-const CALLOUT_META: Record<string, { label: string; icon: string; cls: string }> = {
+const CALLOUT_META: Record<string, { zh: string; en: string; icon: string; cls: string }> = {
   NOTE: {
-    label: '备注',
+    zh: '备注',
+    en: 'Note',
     cls: 'note',
     icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
   },
   TIP: {
-    label: '提示',
+    zh: '提示',
+    en: 'Tip',
     cls: 'tip',
     icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>'
   },
   IMPORTANT: {
-    label: '重要',
+    zh: '重要',
+    en: 'Important',
     cls: 'important',
     icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
   },
   WARNING: {
-    label: '警告',
+    zh: '警告',
+    en: 'Warning',
     cls: 'warning',
     icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
   },
   CAUTION: {
-    label: '注意',
+    zh: '注意',
+    en: 'Caution',
     cls: 'caution',
     icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
   }
@@ -642,7 +648,7 @@ function renderFrontmatterHtml(rawLines: string[], startLine: number): string {
       return `<div class="fm-row"><span class="fm-key">${escapeHtml(key)}</span><span class="fm-val">${renderedVal}</span></div>`;
     })
     .join('');
-  return `<details class="md-frontmatter" open data-source-line="${startLine}"><summary>文档属性</summary><div class="fm-grid">${rows}</div></details>`;
+  return `<details class="md-frontmatter" open data-source-line="${startLine}"><summary>${tr('文档属性', 'Frontmatter')}</summary><div class="fm-grid">${rows}</div></details>`;
 }
 
 /**
@@ -703,7 +709,7 @@ export function renderPreviewHtml(markdown: string): string {
         const label = languageLabel(rawLang);
         const colored = highlightCode(body, label);
         html.push(
-          `<pre class="code-block" data-lang="${escapeHtml(label)}" data-source-line="${startLine}"><div class="code-head"><span class="code-lang">${escapeHtml(label)}</span><button type="button" class="code-copy-btn" data-copy-code title="复制代码">复制</button></div><code class="hljs">${colored}</code></pre>`
+          `<pre class="code-block" data-lang="${escapeHtml(label)}" data-source-line="${startLine}"><div class="code-head"><span class="code-lang">${escapeHtml(label)}</span><button type="button" class="code-copy-btn" data-copy-code title="${tr('复制代码', 'Copy code')}">${tr('复制', 'Copy')}</button></div><code class="hljs">${colored}</code></pre>`
         );
       }
       continue;
@@ -855,7 +861,7 @@ export function renderPreviewHtml(markdown: string): string {
       if (calloutMatch) {
         const kind = (calloutMatch[1] ?? 'NOTE').toUpperCase();
         const meta = CALLOUT_META[kind] ?? CALLOUT_META.NOTE!;
-        const titleText = (calloutMatch[2] ?? '').trim() || meta.label;
+        const titleText = (calloutMatch[2] ?? '').trim() || tr(meta.zh, meta.en);
         const bodyParas = quote
           .slice(1)
           .join('\n')

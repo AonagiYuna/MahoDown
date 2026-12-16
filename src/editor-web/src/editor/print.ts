@@ -1,5 +1,6 @@
 import { hydrateMath, preloadHighlight, renderPreviewHtml } from './markdown';
 import { hydrateMermaid } from './mermaid';
+import { htmlLang, tr } from '../i18n';
 
 function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -33,7 +34,7 @@ export function buildStyledDocumentHtml(options: {
        .hljs-built_in,.hljs-type,.hljs-title.class_{color:#3f77c9}`;
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${htmlLang()}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -272,7 +273,7 @@ export async function printInApp(options: {
   const doc = iframe.contentDocument;
   if (!win || !doc) {
     iframe.remove();
-    throw new Error('无法创建打印视图');
+    throw new Error(tr('无法创建打印视图', 'Failed to create print view'));
   }
 
   doc.open();

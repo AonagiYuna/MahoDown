@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -80,6 +80,11 @@
                   : "#fbfaf8";
         document.documentElement.style.background = bg;
         document.body && (document.body.style.background = bg);
+        var qLang = new URLSearchParams(location.search).get("lang");
+        var lp = qLang || c.language || "auto";
+        var zh = lp === "zh" || (lp === "auto" && /^zh(?:\b|[-_])/i.test(navigator.language || ""));
+        document.documentElement.lang = zh ? "zh-CN" : "en";
+        document.documentElement.dataset.lang = zh ? "zh" : "en";
       } catch (e) {}
     </script>
   </head>
@@ -87,9 +92,15 @@
     <div id="app">
       <div class="boot-shell" aria-hidden="true">
         <div class="boot-bar">MahoDown</div>
-        <div class="boot-main">正在启动…</div>
+        <div class="boot-main" id="boot-status">Starting…</div>
       </div>
     </div>
+    <script>
+      if (document.documentElement.dataset.lang === "zh") {
+        var b = document.getElementById("boot-status");
+        if (b) b.textContent = "正在启动…";
+      }
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

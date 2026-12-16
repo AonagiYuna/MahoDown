@@ -1,3 +1,5 @@
+import { isZh, tr, type LangPref, type UiLang } from './i18n';
+
 export type EditorMode = 'src' | 'split' | 'rich';
 export type PlatformName = 'windows' | 'linux' | 'macos';
 
@@ -90,6 +92,7 @@ export type SettingsPayload = {
   typewriterMode?: boolean;
   focusSpotlight?: boolean;
   sidebarWidth?: number;
+  language?: string;
 };
 
 export type AiChatMessage = {
@@ -110,6 +113,8 @@ export type PendingRecovery = {
 
 export type AppState = {
   platform: PlatformName;
+  languagePreference: LangPref;
+  systemLocale: UiLang | null;
   view: 'welcome' | 'editor';
   mode: EditorMode;
   focus: boolean;
@@ -200,7 +205,9 @@ export type AppState = {
   splitRatio: number;
 };
 
-export const DEFAULT_MARKDOWN = `# MahoDown
+export function defaultMarkdown(): string {
+  return isZh()
+    ? `# MahoDown
 
 小巧精致的 Markdown 编辑器。
 
@@ -209,29 +216,77 @@ export const DEFAULT_MARKDOWN = `# MahoDown
 - 专注写作
 
 开始写下你的第一段文字吧。
+`
+    : `# MahoDown
+
+A lightweight, refined Markdown editor.
+
+- Source / Split / Rich modes
+- Image hosts & local assets
+- Focused writing
+
+Start writing your first paragraph here.
 `;
+}
 
-export const HOSTS = [
-  { id: 'local', title: '本地相对路径', desc: '拷贝到 ./img 目录' },
-  { id: 'github', title: 'GitHub', desc: '仓库 + jsDelivr CDN' },
-  { id: 'picgo', title: 'PicGo', desc: '调用本机 PicGo' },
-  { id: 's3', title: '对象存储', desc: 'OSS · COS · S3' },
-  { id: 'smms', title: 'SM.MS', desc: '免费图床' },
-  { id: 'custom', title: '自定义 API', desc: 'POST 表单/JSON' }
-] as const;
+export function blankDocumentMarkdown(): string {
+  return isZh() ? '# 未命名文档\n\n开始书写…\n' : '# Untitled\n\nStart writing…\n';
+}
 
-export const ATMOSPHERES: Array<{
+export type HostMeta = {
+  id: 'local' | 'github' | 'picgo' | 's3' | 'smms' | 'custom';
+  title: string;
+  desc: string;
+};
+
+export function getHosts(): HostMeta[] {
+  return [
+    { id: 'local', title: tr('本地相对路径', 'Local Relative'), desc: tr('拷贝到 ./img 目录', 'Copy to ./img folder') },
+    { id: 'github', title: 'GitHub', desc: tr('仓库 + jsDelivr CDN', 'Repo + jsDelivr CDN') },
+    { id: 'picgo', title: 'PicGo', desc: tr('调用本机 PicGo', 'Local PicGo server') },
+    { id: 's3', title: tr('对象存储', 'S3 / Object Storage'), desc: 'OSS · COS · S3' },
+    { id: 'smms', title: 'SM.MS', desc: tr('免费图床', 'Free image host') },
+    { id: 'custom', title: tr('自定义 API', 'Custom API'), desc: tr('POST 表单/JSON', 'POST Form / JSON') }
+  ];
+}
+
+export function getAtmospheres(): Array<{
   id: AtmospherePreset;
   title: string;
   desc: string;
   swatch: string;
   preferredTheme?: 'light' | 'dark';
-}> = [
-  { id: 'default', title: '宣纸 / 午夜', desc: '跟随明暗经典配色', swatch: 'linear-gradient(135deg,#fbfaf8 50%,#16171b 50%)' },
-  { id: 'sepia', title: '暖羊皮纸', desc: '柔和复古护眼茶色', swatch: 'linear-gradient(135deg,#f5ecd7,#d9c39b)', preferredTheme: 'light' },
-  { id: 'forest', title: '森雾护眼', desc: '低疲劳青绿纸面', swatch: 'linear-gradient(135deg,#eef5ef,#9bc3ad)', preferredTheme: 'light' },
-  { id: 'aurora', title: '极光紫夜', desc: '深邃暗夜呼吸光晕', swatch: 'linear-gradient(135deg,#151428,#6b5be2,#3794c9)', preferredTheme: 'dark' }
-];
+}> {
+  return [
+    {
+      id: 'default',
+      title: tr('宣纸 / 午夜', 'Paper / Midnight'),
+      desc: tr('跟随明暗经典配色', 'Classic light & dark palette'),
+      swatch: 'linear-gradient(135deg,#fbfaf8 50%,#16171b 50%)'
+    },
+    {
+      id: 'sepia',
+      title: tr('暖羊皮纸', 'Warm Sepia'),
+      desc: tr('柔和复古护眼茶色', 'Soft vintage warm paper'),
+      swatch: 'linear-gradient(135deg,#f5ecd7,#d9c39b)',
+      preferredTheme: 'light'
+    },
+    {
+      id: 'forest',
+      title: tr('森雾护眼', 'Forest Mist'),
+      desc: tr('低疲劳青绿纸面', 'Low-fatigue sage paper'),
+      swatch: 'linear-gradient(135deg,#eef5ef,#9bc3ad)',
+      preferredTheme: 'light'
+    },
+    {
+      id: 'aurora',
+      title: tr('极光紫夜', 'Aurora Night'),
+      desc: tr('深邃暗夜呼吸光晕', 'Deep nocturnal ambient glow'),
+      swatch: 'linear-gradient(135deg,#151428,#6b5be2,#3794c9)',
+      preferredTheme: 'dark'
+    }
+  ];
+}
 
 export const AI_PRESETS: Record<string, { baseUrl: string; model: string }> = {
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -250,6 +305,8 @@ export function detectPlatform(): PlatformName {
 
 export const state: AppState = {
   platform: detectPlatform(),
+  languagePreference: 'auto',
+  systemLocale: null,
   view: 'welcome',
   mode: 'rich',
   focus: false,
@@ -262,7 +319,7 @@ export const state: AppState = {
   sessionStartWords: 0,
   focusTimerRunning: false,
   focusTimerSeconds: 0,
-  markdown: DEFAULT_MARKDOWN,
+  markdown: defaultMarkdown(),
   isDirty: false,
   isReady: false,
   tabs: [],
@@ -360,11 +417,19 @@ export function formatRelative(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
   const diff = Date.now() - date.getTime();
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  if (diff < 172_800_000) return '昨天';
-  return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  if (diff < 60_000) return tr('刚刚', 'just now');
+  if (diff < 3_600_000) {
+    const mins = Math.floor(diff / 60_000);
+    return isZh() ? `${mins} 分钟前` : `${mins}m ago`;
+  }
+  if (diff < 86_400_000) {
+    const hrs = Math.floor(diff / 3_600_000);
+    return isZh() ? `${hrs} 小时前` : `${hrs}h ago`;
+  }
+  if (diff < 172_800_000) return tr('昨天', 'yesterday');
+  return isZh()
+    ? `${date.getMonth() + 1} 月 ${date.getDate()} 日`
+    : `${date.toLocaleString('en-US', { month: 'short' })} ${date.getDate()}`;
 }
 
 export function formatDate(value: string): string {
@@ -380,16 +445,17 @@ export function formatTimer(totalSec: number): string {
 }
 
 export function kindLabel(kind: string): string {
-  if (kind === 'manual-save') return '保存时快照';
-  if (kind === 'manual') return '手动快照';
-  if (kind === 'auto') return '自动快照';
-  return kind || '快照';
+  if (kind === 'manual-save') return tr('保存时快照', 'Saved snapshot');
+  if (kind === 'manual') return tr('手动快照', 'Manual snapshot');
+  if (kind === 'auto') return tr('自动快照', 'Auto snapshot');
+  return kind || tr('快照', 'Snapshot');
 }
 
 export function fileNameFromPath(path?: string): string {
-  if (!path) return '未命名.md';
+  const fallback = tr('未命名.md', 'Untitled.md');
+  if (!path) return fallback;
   const parts = path.split(/[/\\]/);
-  return parts[parts.length - 1] || '未命名.md';
+  return parts[parts.length - 1] || fallback;
 }
 
 export function fileName(): string {

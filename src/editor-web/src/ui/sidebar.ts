@@ -1,5 +1,6 @@
 import { sendBridgeRequest } from '../bridge';
 import { extractOutline } from '../editor/markdown';
+import { tr } from '../i18n';
 import { escapeHtml, state, type DirEntry } from '../state';
 
 export type SidebarDeps = {
@@ -47,7 +48,7 @@ export async function pickWorkspaceFolder(): Promise<void> {
     await refreshDirectoryTree(res.dirPath);
     renderSidebar();
   } catch (err) {
-    depsRef?.showToast(err instanceof Error ? err.message : '无法打开文件夹');
+    depsRef?.showToast(err instanceof Error ? err.message : tr('无法打开文件夹', 'Failed to open folder'));
   }
 }
 
@@ -97,7 +98,7 @@ function renderOutlineHtml(markdown: string): string {
           const collapsible = hasChildren[index] && !filter;
           const isCollapsed = state.collapsedHeadings.has(item.line);
           const chevron = collapsible
-            ? `<span class="outline-chev ${isCollapsed ? 'collapsed' : ''}" data-outline-toggle="${item.line}" title="${isCollapsed ? '展开子标题' : '折叠子标题'}">▾</span>`
+            ? `<span class="outline-chev ${isCollapsed ? 'collapsed' : ''}" data-outline-toggle="${item.line}" title="${isCollapsed ? tr('展开子标题', 'Expand subheadings') : tr('折叠子标题', 'Collapse subheadings')}">▾</span>`
             : `<span class="outline-chev-spacer"></span>`;
           return `<div class="outline-row depth-${item.level}">
             ${chevron}
@@ -105,13 +106,13 @@ function renderOutlineHtml(markdown: string): string {
           </div>`;
         })
         .join('')
-    : `<div class="outline-empty">${all.length ? '无匹配标题' : '暂无标题'}</div>`;
+    : `<div class="outline-empty">${all.length ? tr('无匹配标题', 'No matching headings') : tr('暂无标题', 'No headings yet')}</div>`;
 
   const anyCollapsed = state.collapsedHeadings.size > 0;
   return `
     <div class="sidebar-tools">
-      <input class="sidebar-filter" data-outline-filter type="text" value="${escapeHtml(state.outlineFilter)}" placeholder="过滤标题…" spellcheck="false" />
-      <button type="button" class="sidebar-tool-btn" data-outline-fold-all title="${anyCollapsed ? '全部展开' : '全部折叠'}">${anyCollapsed ? '展开' : '折叠'}</button>
+      <input class="sidebar-filter" data-outline-filter type="text" value="${escapeHtml(state.outlineFilter)}" placeholder="${tr('过滤标题…', 'Filter headings…')}" spellcheck="false" />
+      <button type="button" class="sidebar-tool-btn" data-outline-fold-all title="${anyCollapsed ? tr('全部展开', 'Expand all') : tr('全部折叠', 'Collapse all')}">${anyCollapsed ? tr('展开', 'Expand') : tr('折叠', 'Fold')}</button>
     </div>
     <div class="outline-list" data-outline>${listHtml}</div>`;
 }
@@ -143,29 +144,29 @@ function renderDirTreeItems(entries: DirEntry[], depth = 0): string {
 function renderFilesHtml(): string {
   const newFileRow = creatingFile
     ? `<div class="file-new-row">
-         <input data-file-new-input type="text" placeholder="新文件名.md" spellcheck="false" />
-         <button type="button" class="sidebar-tool-btn" data-file-new-ok>创建</button>
+         <input data-file-new-input type="text" placeholder="${tr('新文件名.md', 'new-file.md')}" spellcheck="false" />
+         <button type="button" class="sidebar-tool-btn" data-file-new-ok>${tr('创建', 'Create')}</button>
        </div>`
     : '';
 
   if (!state.dirPath) {
     return `
       <div class="sidebar-empty-files">
-        <div class="outline-empty">打开或保存文件后自动显示同目录文档，也可手动选择文件夹。</div>
-        <button type="button" class="btn-secondary" data-action="pick-folder" style="margin-top:10px;width:100%">打开文件夹…</button>
+        <div class="outline-empty">${tr('打开或保存文件后自动显示同目录文档，也可手动选择文件夹。', 'Files in the current folder appear here automatically once a file is opened or saved, or pick a folder below.')}</div>
+        <button type="button" class="btn-secondary" data-action="pick-folder" style="margin-top:10px;width:100%">${tr('打开文件夹…', 'Open Folder…')}</button>
       </div>`;
   }
 
   return `
     <div class="sidebar-tools">
-      <span class="sidebar-dir-name" title="${escapeHtml(state.dirPath)}">${escapeHtml(state.dirName || '目录')}</span>
-      <button type="button" class="sidebar-tool-btn" data-action="file-new-in-dir" title="在此目录新建 Markdown">＋</button>
-      <button type="button" class="sidebar-tool-btn" data-action="refresh-dir" title="刷新目录">↻</button>
-      <button type="button" class="sidebar-tool-btn" data-action="pick-folder" title="切换文件夹">📂</button>
+      <span class="sidebar-dir-name" title="${escapeHtml(state.dirPath)}">${escapeHtml(state.dirName || tr('目录', 'Folder'))}</span>
+      <button type="button" class="sidebar-tool-btn" data-action="file-new-in-dir" title="${tr('在此目录新建 Markdown', 'New Markdown file here')}">＋</button>
+      <button type="button" class="sidebar-tool-btn" data-action="refresh-dir" title="${tr('刷新目录', 'Refresh folder')}">↻</button>
+      <button type="button" class="sidebar-tool-btn" data-action="pick-folder" title="${tr('切换文件夹', 'Switch folder')}">📂</button>
     </div>
     ${newFileRow}
     <div class="file-tree-list">
-      ${state.dirEntries.length ? renderDirTreeItems(state.dirEntries) : '<div class="outline-empty">此目录下暂无 Markdown 文件</div>'}
+      ${state.dirEntries.length ? renderDirTreeItems(state.dirEntries) : `<div class="outline-empty">${tr('此目录下暂无 Markdown 文件', 'No Markdown files in this folder')}</div>`}
     </div>`;
 }
 
@@ -269,7 +270,7 @@ function bindFilesBodyEvents(body: HTMLElement): void {
         await depsRef?.openFileInTab(res.filePath);
       }
     } catch (err) {
-      depsRef?.showToast(err instanceof Error ? err.message : '创建失败');
+      depsRef?.showToast(err instanceof Error ? err.message : tr('创建失败', 'Failed to create file'));
     }
   };
 

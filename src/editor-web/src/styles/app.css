@@ -2388,6 +2388,14 @@
   flex: none;
 }
 
+html[data-lang='en'] .field-row label {
+  width: 108px;
+}
+
+.field-row.shortcut-row label {
+  width: 152px;
+}
+
 .field-row input,
 .field-row select {
   flex: 1;

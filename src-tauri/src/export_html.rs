@@ -15,9 +15,10 @@ pub fn to_html_document(title: &str, markdown: &str, dark: bool) -> String {
     let fg = if dark { "#e6e7ea" } else { "#1f2023" };
     let muted = if dark { "#a3a6ae" } else { "#6d6c68" };
     let code_bg = if dark { "#111216" } else { "#f2f0ec" };
+    let lang = if crate::i18n::is_zh() { "zh-CN" } else { "en" };
     format!(
         r#"<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"/><title>{title}</title>
+<html lang="{lang}"><head><meta charset="utf-8"/><title>{title}</title>
 <style>
 body{{margin:0;font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;background:{bg};color:{fg}}}
 main{{max-width:720px;margin:0 auto;padding:48px 24px 80px;line-height:1.9;font-size:15px}}

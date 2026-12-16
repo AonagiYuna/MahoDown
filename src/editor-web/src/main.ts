@@ -30,14 +30,24 @@ import {
   uploadImageFile
 } from './imageUpload';
 import {
-  ATMOSPHERES,
-  HOSTS,
+  isZh,
+  setLangPreference,
+  setSystemLocale,
+  syncDocumentLang,
+  tr,
+  type LangPref,
+  type UiLang
+} from './i18n';
+import {
+  blankDocumentMarkdown,
   bookSvg,
   escapeHtml,
   fileName,
   fileNameFromPath,
   formatRelative,
   formatTimer,
+  getAtmospheres,
+  getHosts,
   hatSvg,
   modKey,
   state,
@@ -126,16 +136,18 @@ const RESTORE_ICON =
   '<svg width="10" height="10" viewBox="0 0 10 10"><rect x="1.3" y="3.2" width="5" height="5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3.5 3.2V1.5h5v5H6.8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 
 function windowControlsHtml(): string {
-  const maxTitle = windowMaximized ? '向下还原' : '最大化';
+  const maxTitle = windowMaximized ? tr('向下还原', 'Restore Down') : tr('最大化', 'Maximize');
+  const minTitle = tr('最小化', 'Minimize');
+  const closeTitle = tr('关闭', 'Close');
   return `
-    <div class="win-controls" role="group" aria-label="窗口">
-      <button type="button" class="win-btn" data-win="minimize" title="最小化" aria-label="最小化">
+    <div class="win-controls" role="group" aria-label="${tr('窗口', 'Window')}">
+      <button type="button" class="win-btn" data-win="minimize" title="${minTitle}" aria-label="${minTitle}">
         <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 5h8" stroke="currentColor" stroke-width="1.2"/></svg>
       </button>
       <button type="button" class="win-btn" data-win="maximize" title="${maxTitle}" aria-label="${maxTitle}">
         ${windowMaximized ? RESTORE_ICON : MAXIMIZE_ICON}
       </button>
-      <button type="button" class="win-btn win-close" data-win="close" title="关闭" aria-label="关闭">
+      <button type="button" class="win-btn win-close" data-win="close" title="${closeTitle}" aria-label="${closeTitle}">
         <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8" stroke="currentColor" stroke-width="1.2"/></svg>
       </button>
     </div>`;
@@ -149,7 +161,7 @@ async function refreshMaximizeIcon(): Promise<void> {
     return;
   }
   const icon = windowMaximized ? RESTORE_ICON : MAXIMIZE_ICON;
-  const title = windowMaximized ? '向下还原' : '最大化';
+  const title = windowMaximized ? tr('向下还原', 'Restore Down') : tr('最大化', 'Maximize');
   document.querySelectorAll<HTMLElement>('[data-win="maximize"]').forEach((btn) => {
     btn.innerHTML = icon;
     btn.title = title;
@@ -167,7 +179,7 @@ async function requestAppClose(): Promise<void> {
   if (state.view === 'editor' && anyTabDirty()) {
     closeGuardInFlight = true;
     try {
-      const choice = await askUnsavedChanges('关闭窗口');
+      const choice = await askUnsavedChanges(tr('关闭窗口', 'closing the window'));
       if (choice === 'cancel') return;
       if (choice === 'save') {
         const saved = await saveAllDirtyTabs();
@@ -278,7 +290,8 @@ function writeBootCache(): void {
         fontSize: state.fontSize,
         lineHeight: state.lineHeight,
         lineWidth: state.lineWidth,
-        sidebarWidth: state.sidebarWidth
+        sidebarWidth: state.sidebarWidth,
+        language: state.languagePreference
       })
     );
   } catch {
@@ -288,6 +301,10 @@ function writeBootCache(): void {
 
 function applyBootCache(): void {
   const c = readBootCache();
+  if (c.language === 'auto' || c.language === 'en' || c.language === 'zh') {
+    state.languagePreference = c.language;
+    setLangPreference(c.language);
+  }
   if (c.theme === 'system' || c.theme === 'dark' || c.theme === 'light') {
     state.themePreference = c.theme;
   }
@@ -382,7 +399,7 @@ function triggerThemeTransition(): void {
 function setThemePreference(pref: 'system' | 'light' | 'dark'): void {
   state.themePreference = pref;
   // Reset atmosphere back to default if user explicitly picks a conflicting light/dark mode
-  const atm = ATMOSPHERES.find((a) => a.id === state.atmosphere);
+  const atm = getAtmospheres().find((a) => a.id === state.atmosphere);
   if (atm?.preferredTheme && pref !== 'system' && atm.preferredTheme !== pref) {
     state.atmosphere = 'default';
   }
@@ -394,7 +411,7 @@ function setThemePreference(pref: 'system' | 'light' | 'dark'): void {
 
 function setAtmosphere(atm: AtmospherePreset): void {
   state.atmosphere = atm;
-  const meta = ATMOSPHERES.find((a) => a.id === atm);
+  const meta = getAtmospheres().find((a) => a.id === atm);
   if (meta?.preferredTheme) {
     state.themePreference = meta.preferredTheme;
   }
@@ -409,8 +426,32 @@ function cycleAtmosphere(): void {
   const order: AtmospherePreset[] = ['default', 'sepia', 'forest', 'aurora'];
   const next = order[(order.indexOf(state.atmosphere) + 1) % order.length] ?? 'default';
   setAtmosphere(next);
-  const label = ATMOSPHERES.find((a) => a.id === next)?.title ?? next;
-  showToast(`✦ 氛围切换：${label}`, 1600);
+  const label = getAtmospheres().find((a) => a.id === next)?.title ?? next;
+  showToast(isZh() ? `✦ 氛围切换：${label}` : `✦ Atmosphere: ${label}`, 1600);
+}
+
+function setLanguagePreference(pref: LangPref): void {
+  state.languagePreference = pref;
+  setLangPreference(pref);
+  // Refresh untitled tab titles so "未命名.md" / "Untitled.md" updates immediately
+  for (const tab of state.tabs) {
+    if (!tab.filePath) {
+      tab.title = fileNameFromPath(undefined);
+    }
+  }
+  writeBootCache();
+  void persistSettings().catch(() => undefined);
+  // Re-mount active shell while keeping document & open settings modal intact
+  const wasSettingsOpen = state.settingsOpen;
+  if (state.view === 'editor') {
+    state.markdown = getCurrentMarkdown();
+  }
+  mountCurrentView();
+  if (wasSettingsOpen) {
+    state.settingsOpen = true;
+    renderOverlays();
+  }
+  showToast(tr('✦ 语言已切换为简体中文', '✦ Language switched to English'), 1800);
 }
 
 function scheduleAutoSnapshot(): void {
@@ -508,7 +549,7 @@ function isSavedToDisk(): boolean {
 function updateSaveChrome(): void {
   const saveState = document.querySelector('[data-save-state]');
   if (saveState) {
-    saveState.textContent = isSavedToDisk() ? '✦ 已保存' : '✦ 未保存';
+    saveState.textContent = isSavedToDisk() ? tr('✦ 已保存', '✦ Saved') : tr('✦ 未保存', '✦ Unsaved');
   }
 }
 
@@ -520,8 +561,8 @@ function updateDocNameChrome(): void {
 function updateStatusbarHost(): void {
   const hostEl = document.querySelector('[data-status-host]');
   if (hostEl) {
-    const label = HOSTS.find((h) => h.id === state.defaultHost)?.title ?? '本地';
-    hostEl.textContent = `图床 ${label} ✦`;
+    const label = getHosts().find((h) => h.id === state.defaultHost)?.title ?? tr('本地', 'Local');
+    hostEl.textContent = isZh() ? `图床 ${label} ✦` : `Host: ${label} ✦`;
   }
 }
 
@@ -529,30 +570,42 @@ function updateStatusExtras(): void {
   const cursor = document.querySelector<HTMLElement>('[data-status-cursor]');
   if (cursor) {
     if (state.mode === 'rich') {
-      cursor.textContent = '所见即所得';
+      cursor.textContent = tr('所见即所得', 'WYSIWYG');
       cursor.title = '';
     } else {
-      const selPart = state.selectedChars > 0 ? ` · 已选 ${state.selectedChars}` : '';
-      cursor.textContent = `行 ${state.cursorLine} · 列 ${state.cursorCol}${selPart}`;
-      cursor.title = '点击跳转到指定行 (Ctrl+G)';
+      const selPart =
+        state.selectedChars > 0
+          ? isZh()
+            ? ` · 已选 ${state.selectedChars}`
+            : ` · Sel ${state.selectedChars}`
+          : '';
+      cursor.textContent = isZh()
+        ? `行 ${state.cursorLine} · 列 ${state.cursorCol}${selPart}`
+        : `Ln ${state.cursorLine} · Col ${state.cursorCol}${selPart}`;
+      cursor.title = tr(`点击跳转到指定行 (${modKey('Ctrl+G')})`, `Go to Line (${modKey('Ctrl+G')})`);
     }
   }
   const saved = document.querySelector('[data-status-saved]');
   if (saved) {
-    const autoLabel = state.autoSaveMode !== 'off' && state.filePath ? '自动' : '';
-    saved.textContent = state.lastSavedAt
-      ? `${autoLabel}保存 ${formatRelative(state.lastSavedAt)}`
-      : state.autoSaveMode !== 'off' && state.filePath
-        ? '自动保存已开启'
-        : '尚未保存';
+    const isAuto = state.autoSaveMode !== 'off' && Boolean(state.filePath);
+    if (state.lastSavedAt) {
+      const rel = formatRelative(state.lastSavedAt);
+      saved.textContent = isZh()
+        ? `${isAuto ? '自动' : ''}保存 ${rel}`
+        : `${isAuto ? 'Auto-saved' : 'Saved'} ${rel}`;
+    } else {
+      saved.textContent = isAuto
+        ? tr('自动保存已开启', 'Auto-save on')
+        : tr('尚未保存', 'Not saved');
+    }
   }
   const modeEl = document.querySelector('[data-status-mode]');
   if (modeEl) {
     modeEl.textContent =
       state.mode === 'src'
-        ? 'Markdown · 源码'
+        ? tr('Markdown · 源码', 'Markdown · Source')
         : state.mode === 'split'
-          ? 'Markdown · 分屏'
+          ? tr('Markdown · 分屏', 'Markdown · Split')
           : 'Markdown · GFM';
   }
 }
@@ -609,26 +662,34 @@ function renderBanners(): void {
   const parts: string[] = [];
   if (state.pendingRecovery) {
     const name = fileNameFromPath(state.pendingRecovery.filePath ?? undefined);
-    const when = state.pendingRecovery.savedAt ? formatRelative(state.pendingRecovery.savedAt) : '上次';
+    const when = state.pendingRecovery.savedAt
+      ? formatRelative(state.pendingRecovery.savedAt)
+      : tr('上次', 'previous session');
+    const recText = isZh()
+      ? `✦ 检测到${escapeHtml(when)}异常退出前的未保存草稿（<strong>${escapeHtml(name)}</strong>）`
+      : `✦ Found an unsaved crash-recovery draft from ${escapeHtml(when)} (<strong>${escapeHtml(name)}</strong>)`;
     parts.push(`
       <div class="doc-banner recovery-banner">
-        <span>✦ 检测到${escapeHtml(when)}异常退出前的未保存草稿（<strong>${escapeHtml(name)}</strong>）</span>
+        <span>${recText}</span>
         <div class="doc-banner-actions">
-          <button type="button" class="btn-primary" data-recovery-apply>恢复草稿</button>
-          <button type="button" class="btn-secondary" data-recovery-discard>丢弃</button>
+          <button type="button" class="btn-primary" data-recovery-apply>${tr('恢复草稿', 'Recover Draft')}</button>
+          <button type="button" class="btn-secondary" data-recovery-discard>${tr('丢弃', 'Discard')}</button>
         </div>
       </div>`);
   }
 
   if (state.externalConflict) {
     const name = fileNameFromPath(state.externalConflict.filePath);
+    const confText = isZh()
+      ? `⚠ 文件「<strong>${escapeHtml(name)}</strong>」在外部已被修改，且当前有未保存改动`
+      : `⚠ "<strong>${escapeHtml(name)}</strong>" changed on disk while you have unsaved edits`;
     parts.push(`
       <div class="doc-banner conflict-banner">
-        <span>⚠ 文件「<strong>${escapeHtml(name)}</strong>」在外部已被修改，且当前有未保存改动</span>
+        <span>${confText}</span>
         <div class="doc-banner-actions">
-          <button type="button" class="btn-secondary" data-conflict-diff>查看差异</button>
-          <button type="button" class="btn-primary" data-conflict-reload>加载磁盘版本</button>
-          <button type="button" class="btn-secondary" data-conflict-keep>保留本地</button>
+          <button type="button" class="btn-secondary" data-conflict-diff>${tr('查看差异', 'View Diff')}</button>
+          <button type="button" class="btn-primary" data-conflict-reload>${tr('加载磁盘版本', 'Reload from Disk')}</button>
+          <button type="button" class="btn-secondary" data-conflict-keep>${tr('保留本地', 'Keep Local')}</button>
         </div>
       </div>`);
   }
@@ -643,7 +704,7 @@ function renderBanners(): void {
     void sendBridgeRequest('recovery:clear', {}).catch(() => undefined);
     if (rec) {
       openDocumentInTab(rec.markdown, rec.filePath ?? undefined, true);
-      showToast('✦ 已恢复未保存草稿');
+      showToast(tr('✦ 已恢复未保存草稿', '✦ Recovered unsaved draft'));
     }
   });
   slot.querySelector('[data-recovery-discard]')?.addEventListener('click', () => {
@@ -658,13 +719,18 @@ function renderBanners(): void {
     renderBanners();
     if (c) {
       applyExternalDiskReload(c.filePath, c.diskMarkdown);
-      showToast('✦ 已重新加载磁盘最新版本');
+      showToast(tr('✦ 已重新加载磁盘最新版本', '✦ Reloaded latest version from disk'));
     }
   });
   slot.querySelector('[data-conflict-keep]')?.addEventListener('click', () => {
     state.externalConflict = null;
     renderBanners();
-    showToast('已保留本地修改（按 Ctrl+S 覆盖磁盘）');
+    showToast(
+      tr(
+        '已保留本地修改（按 Ctrl+S 覆盖磁盘）',
+        `Kept local edits (press ${modKey('Ctrl+S')} to overwrite disk)`
+      )
+    );
   });
   slot.querySelector('[data-conflict-diff]')?.addEventListener('click', () => {
     if (!state.externalConflict) return;
@@ -680,13 +746,13 @@ function showExternalDiffModal(localMd: string, diskMd: string): void {
     <div class="settings-card" style="width:min(760px,94vw);height:min(540px,86vh)">
       <div class="settings-top">
         <div class="brand-mark">${hatSvg(11)}</div>
-        <div style="font-size:12px">外部改动对比（红 = 本地，绿 = 磁盘最新）</div>
+        <div style="font-size:12px">${tr('外部改动对比（红 = 本地，绿 = 磁盘最新）', 'External Changes Diff (Red = Local, Green = Disk)')}</div>
         <button class="icon-btn" type="button" data-ed-close style="margin-left:auto">✕</button>
       </div>
       <div style="flex:1;overflow:auto;padding:12px 16px">${renderDiffHtml(localMd, diskMd)}</div>
       <div style="display:flex;gap:8px;justify-content:flex-end;padding:10px 16px;border-top:1px solid var(--hair)">
-        <button type="button" class="btn-secondary" data-ed-close>关闭</button>
-        <button type="button" class="btn-primary" data-ed-reload>采用磁盘版本</button>
+        <button type="button" class="btn-secondary" data-ed-close>${tr('关闭', 'Close')}</button>
+        <button type="button" class="btn-primary" data-ed-reload>${tr('采用磁盘版本', 'Use Disk Version')}</button>
       </div>
     </div>`;
   wrap.addEventListener('click', (e) => {
@@ -700,7 +766,7 @@ function showExternalDiffModal(localMd: string, diskMd: string): void {
       renderBanners();
       if (c) {
         applyExternalDiskReload(c.filePath, c.diskMarkdown);
-        showToast('✦ 已采用磁盘最新版本');
+        showToast(tr('✦ 已采用磁盘最新版本', '✦ Loaded latest version from disk'));
       }
     }
   });
@@ -766,7 +832,7 @@ function handleExternalFileChanged(filePath: string, diskMarkdown: string): void
     // Obsidian-style live real-time sync! (e.g. when an AI coding agent edits the file on disk)
     applyExternalDiskReload(filePath, norm);
     if (isActive) {
-      showToast('✦ 外部已更新，已实时同步', 1800);
+      showToast(tr('✦ 外部已更新，已实时同步', '✦ File changed externally — synced live'), 1800);
     }
   } else if (isActive) {
     state.externalConflict = { filePath, diskMarkdown: norm };
@@ -905,7 +971,9 @@ async function closeTab(tabId: string): Promise<void> {
     if (tab.id !== state.activeTabId) {
       activateTab(tab);
     }
-    const choice = await askUnsavedChanges(`关闭「${tab.title}」`);
+    const choice = await askUnsavedChanges(
+      isZh() ? `关闭「${tab.title}」` : `closing "${tab.title}"`
+    );
     if (choice === 'cancel') return;
     if (choice === 'save') {
       const saved = await saveDocument(false);
@@ -919,7 +987,7 @@ async function closeTab(tabId: string): Promise<void> {
 
   state.tabs.splice(idx, 1);
   if (state.tabs.length === 0) {
-    openDocumentInTab('# 未命名文档\n\n开始书写…\n', undefined, false);
+    openDocumentInTab(blankDocumentMarkdown(), undefined, false);
     return;
   }
   const nextTab = state.tabs[Math.min(idx, state.tabs.length - 1)]!;
@@ -1074,17 +1142,25 @@ function renderStatusAndOutline(): void {
   }
   const words = countWords(md);
   const delta = Math.max(0, words - state.sessionStartWords);
+  const localeFmt = isZh() ? 'zh-CN' : 'en-US';
   document.querySelectorAll('[data-status-words]').forEach((el) => {
     el.textContent = el.closest('.focus-pill')
-      ? `${words.toLocaleString('zh-CN')} 字`
-      : `字数 ${words.toLocaleString('zh-CN')}`;
+      ? isZh()
+        ? `${words.toLocaleString(localeFmt)} 字`
+        : `${words.toLocaleString(localeFmt)} words`
+      : isZh()
+        ? `字数 ${words.toLocaleString(localeFmt)}`
+        : `${words.toLocaleString(localeFmt)} words`;
   });
   const deltaEl = document.querySelector('[data-focus-delta]');
   if (deltaEl) {
     deltaEl.textContent = delta > 0 ? `+${delta}` : '';
   }
   const statusRead = document.querySelector('[data-status-read]');
-  if (statusRead) statusRead.textContent = `阅读 ${estimateReadMinutes(words)} 分钟`;
+  const readMins = estimateReadMinutes(words);
+  if (statusRead) {
+    statusRead.textContent = isZh() ? `阅读 ${readMins} 分钟` : `${readMins} min read`;
+  }
   updateSaveChrome();
 
   if (state.sidebarTab === 'outline') {
@@ -1108,6 +1184,10 @@ function applySettingsObject(settings: SettingsPayload, opts?: { forceMode?: boo
   state.hostConfigs = settings.imageHostConfigs ?? state.hostConfigs;
   state.pasteUploadImages = settings.pasteUploadImages ?? true;
   state.keepLocalOnUploadFailure = settings.keepLocalOnUploadFailure ?? true;
+  if (settings.language === 'auto' || settings.language === 'en' || settings.language === 'zh') {
+    state.languagePreference = settings.language;
+    setLangPreference(settings.language);
+  }
   if (settings.theme === 'system' || settings.theme === 'dark' || settings.theme === 'light') {
     state.themePreference = settings.theme;
   }
@@ -1192,6 +1272,7 @@ async function loadSettings(): Promise<void> {
 
 async function persistSettings(): Promise<void> {
   await sendBridgeRequest('app:updateSettings', {
+    language: state.languagePreference,
     theme: state.themePreference,
     atmosphere: state.atmosphere,
     proseFont: state.proseFont,
@@ -1232,13 +1313,18 @@ async function persistSecret(hostId: string, key: string, value: string): Promis
 
 async function insertImageFromFile(file: File): Promise<void> {
   if (state.defaultHost === 'local' && !state.filePath) {
-    showToast('本地图床需先保存 Markdown 文件，或切换到远程图床');
+    showToast(
+      tr(
+        '本地图床需先保存 Markdown 文件，或切换到远程图床',
+        'Save the Markdown file first for local images, or switch to a remote host'
+      )
+    );
     return;
   }
   if (state.uploading) return;
 
   state.uploading = true;
-  showToast('正在上传图片…', 8000);
+  showToast(tr('正在上传图片…', 'Uploading image…'), 8000);
   try {
     let hostUsed = state.defaultHost;
     let url: string;
@@ -1254,8 +1340,9 @@ async function insertImageFromFile(file: File): Promise<void> {
           documentPath: state.filePath
         });
         hostUsed = 'local';
+        const reason = error instanceof Error ? error.message : tr('上传失败', 'Upload failed');
         showToast(
-          `远程失败，已保留本地副本（${error instanceof Error ? error.message : '上传失败'}）`,
+          isZh() ? `远程失败，已保留本地副本（${reason}）` : `Remote upload failed; saved local copy (${reason})`,
           3600
         );
       } else {
@@ -1294,10 +1381,11 @@ async function insertImageFromFile(file: File): Promise<void> {
     }
 
     if (hostUsed === state.defaultHost) {
-      showToast(`✦ 已上传 → ${HOSTS.find((h) => h.id === hostUsed)?.title ?? hostUsed}`);
+      const hostTitle = getHosts().find((h) => h.id === hostUsed)?.title ?? hostUsed;
+      showToast(isZh() ? `✦ 已上传 → ${hostTitle}` : `✦ Uploaded → ${hostTitle}`);
     }
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '图片上传失败');
+    showToast(error instanceof Error ? error.message : tr('图片上传失败', 'Image upload failed'));
   } finally {
     state.uploading = false;
   }
@@ -1327,7 +1415,7 @@ function collectLocalImageRefs(markdown: string): Array<{ alt: string; url: stri
 
 async function cleanupUnusedLocalImages(): Promise<void> {
   if (!state.filePath) {
-    showToast('请先保存文档再扫描本地图片');
+    showToast(tr('请先保存文档再扫描本地图片', 'Save the document first to scan local images'));
     return;
   }
   const refs = collectLocalImageRefs(getCurrentMarkdown()).map((i) => i.url);
@@ -1338,7 +1426,7 @@ async function cleanupUnusedLocalImages(): Promise<void> {
       dryRun: true
     });
     if (!scan.count) {
-      showToast('✦ 没有未被引用的孤儿图片');
+      showToast(tr('✦ 没有未被引用的孤儿图片', '✦ No unused orphan images found'));
       return;
     }
     const kb = Math.max(1, Math.round(scan.freedBytes / 1024));
@@ -1347,9 +1435,14 @@ async function cleanupUnusedLocalImages(): Promise<void> {
       referenced: refs,
       dryRun: false
     });
-    showToast(`✦ 已清理 ${clean.removed} 张未引用图片，释放 ${kb} KB`, 3400);
+    showToast(
+      isZh()
+        ? `✦ 已清理 ${clean.removed} 张未引用图片，释放 ${kb} KB`
+        : `✦ Removed ${clean.removed} unused image${clean.removed === 1 ? '' : 's'}, freed ${kb} KB`,
+      3400
+    );
   } catch (err) {
-    showToast(err instanceof Error ? err.message : '清理失败');
+    showToast(err instanceof Error ? err.message : tr('清理失败', 'Cleanup failed'));
   }
 }
 
@@ -1361,7 +1454,9 @@ async function uploadRelativeLocalImage(
   const asset = await sendBridgeRequest<{ dataUrl: string }>('file:readAsset', { relativePath });
   const dataUrl = asset?.dataUrl ?? '';
   const parsed = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl);
-  if (!parsed) throw new Error(`无法读取本地图片：${relativePath}`);
+  if (!parsed) {
+    throw new Error(isZh() ? `无法读取本地图片：${relativePath}` : `Unable to read local image: ${relativePath}`);
+  }
   const contentType = parsed[1] || 'application/octet-stream';
   const base64 = parsed[2] || '';
   const sourcePath = await sendBridgeRequest<string>('temp:writeFile', {
@@ -1375,17 +1470,22 @@ async function uploadRelativeLocalImage(
     documentPath: state.filePath,
     hostId
   });
-  if (!result?.markdownUrl) throw new Error('图床未返回地址');
+  if (!result?.markdownUrl) throw new Error(tr('图床未返回地址', 'Image host returned no URL'));
   return result.markdownUrl;
 }
 
 async function uploadAllLocalImages(): Promise<void> {
   if (!state.filePath) {
-    showToast('请先保存 Markdown 文件');
+    showToast(tr('请先保存 Markdown 文件', 'Please save the Markdown file first'));
     return;
   }
   if (state.defaultHost === 'local') {
-    showToast('当前图床为本地，请先在设置中选择远程图床');
+    showToast(
+      tr(
+        '当前图床为本地，请先在设置中选择远程图床',
+        'Current host is Local — select a remote image host in Settings first'
+      )
+    );
     return;
   }
   if (state.uploading) return;
@@ -1393,12 +1493,17 @@ async function uploadAllLocalImages(): Promise<void> {
   const markdown = getCurrentMarkdown();
   const locals = collectLocalImageRefs(markdown);
   if (locals.length === 0) {
-    showToast('文档中没有本地图片');
+    showToast(tr('文档中没有本地图片', 'No local images found in this document'));
     return;
   }
 
   state.uploading = true;
-  showToast(`正在上传 ${locals.length} 张本地图片…`, 12_000);
+  showToast(
+    isZh()
+      ? `正在上传 ${locals.length} 张本地图片…`
+      : `Uploading ${locals.length} local image${locals.length === 1 ? '' : 's'}…`,
+    12_000
+  );
   let next = markdown;
   let ok = 0;
   let failed = 0;
@@ -1418,11 +1523,10 @@ async function uploadAllLocalImages(): Promise<void> {
     }
     if (ok > 0) await applyContentReplace(next);
     if (failed === 0) {
-      showToast(
-        `✦ 已上传 ${ok} 张 → ${HOSTS.find((h) => h.id === state.defaultHost)?.title ?? state.defaultHost}`
-      );
+      const hostTitle = getHosts().find((h) => h.id === state.defaultHost)?.title ?? state.defaultHost;
+      showToast(isZh() ? `✦ 已上传 ${ok} 张 → ${hostTitle}` : `✦ Uploaded ${ok} → ${hostTitle}`);
     } else {
-      showToast(`上传完成：成功 ${ok}，失败 ${failed}`);
+      showToast(isZh() ? `上传完成：成功 ${ok}，失败 ${failed}` : `Upload finished: ${ok} succeeded, ${failed} failed`);
     }
   } finally {
     state.uploading = false;
@@ -1516,7 +1620,7 @@ function syncOutlineScrollSpy(pane: HTMLElement): void {
 function openGotoLineDialog(): void {
   if (state.view !== 'editor') return;
   if (state.mode === 'rich') {
-    showToast('跳转到行仅适用于源码 / 分屏模式');
+    showToast(tr('跳转到行仅适用于源码 / 分屏模式', 'Go to Line is available in Source / Split modes'));
     return;
   }
   const existing = document.querySelector('[data-goto-overlay]');
@@ -1531,7 +1635,7 @@ function openGotoLineDialog(): void {
     <div class="palette-card" style="width:min(320px,90vw)">
       <div class="palette-input">
         <span style="color:var(--acc-b)">#</span>
-        <input data-goto-input type="number" min="1" max="${totalLines}" value="${state.cursorLine}" placeholder="行号 (1 - ${totalLines})" />
+        <input data-goto-input type="number" min="1" max="${totalLines}" value="${state.cursorLine}" placeholder="${tr('行号', 'Line')} (1 - ${totalLines})" />
         <span class="kbd">Enter</span>
       </div>
     </div>`;
@@ -1577,13 +1681,13 @@ async function saveHistorySnapshot(kind = 'manual'): Promise<void> {
       markdown: normalizeMarkdown(getCurrentMarkdown()),
       kind
     });
-    if (kind !== 'auto') showToast('已保存版本快照');
+    if (kind !== 'auto') showToast(tr('已保存版本快照', 'Snapshot saved'));
     if ((state.historyOpen || (state.settingsOpen && state.settingsTab === 'history')) && kind !== 'auto') {
       await loadHistory();
       renderOverlays();
     }
   } catch (error) {
-    if (kind !== 'auto') showToast(error instanceof Error ? error.message : '快照失败');
+    if (kind !== 'auto') showToast(error instanceof Error ? error.message : tr('快照失败', 'Snapshot failed'));
   }
 }
 
@@ -1598,15 +1702,16 @@ async function restoreSnapshot(id: string): Promise<void> {
     state.historyDiffId = undefined;
     state.historyDiffText = undefined;
     renderOverlays();
+    const restoredMsg = tr('已恢复此版本（未自动保存到文件）', 'Snapshot restored (not saved to disk yet)');
     if (state.view !== 'editor') {
       openDocumentInTab(result.markdown, state.filePath, true);
-      showToast('已恢复此版本（未自动保存到文件）');
+      showToast(restoredMsg);
       return;
     }
     await applyContentReplace(result.markdown);
-    showToast('已恢复此版本（未自动保存到文件）');
+    showToast(restoredMsg);
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '恢复失败');
+    showToast(error instanceof Error ? error.message : tr('恢复失败', 'Restore failed'));
   }
 }
 
@@ -1617,11 +1722,14 @@ async function exportDocument(format: 'html' | 'pdf' | 'word' | 'png'): Promise<
   }
   try {
     const md = normalizeMarkdown(getCurrentMarkdown());
-    const title = fileName().replace(/\.md$/i, '') || '导出';
+    const title = fileName().replace(/\.md$/i, '') || tr('导出', 'export');
     const dark = state.theme === 'dark';
 
     if (format === 'html') {
-      showToast('正在生成完整 HTML（含图表、公式与图片）…', 8000);
+      showToast(
+        tr('正在生成完整 HTML（含图表、公式与图片）…', 'Generating standalone HTML (diagrams, math & images)…'),
+        8000
+      );
       const { buildStandaloneHtml } = await import('./editor/export');
       const renderedHtml = await buildStandaloneHtml({ title, markdown: md, dark });
       const result = await sendBridgeRequest<{ cancelled?: boolean; note?: string }>('export:file', {
@@ -1631,12 +1739,15 @@ async function exportDocument(format: 'html' | 'pdf' | 'word' | 'png'): Promise<
         dark,
         renderedHtml
       });
-      if (!result.cancelled) showToast(result.note ?? '✦ 已导出 HTML');
+      if (!result.cancelled) showToast(result.note ?? tr('✦ 已导出 HTML', '✦ Exported HTML'));
       return;
     }
 
     if (format === 'word') {
-      showToast('正在生成 Word（嵌入图片与 Mermaid 图表）…', 12000);
+      showToast(
+        tr('正在生成 Word（嵌入图片与 Mermaid 图表）…', 'Generating Word document (embedding images & Mermaid)…'),
+        12000
+      );
       const { prepareDocxAssets } = await import('./editor/export');
       const { docxMedia, mermaidPngs } = await prepareDocxAssets(md);
       const result = await sendBridgeRequest<{ cancelled?: boolean; note?: string }>('export:file', {
@@ -1647,12 +1758,12 @@ async function exportDocument(format: 'html' | 'pdf' | 'word' | 'png'): Promise<
         docxMedia,
         mermaidPngs
       });
-      if (!result.cancelled) showToast(result.note ?? '✦ 已导出 Word (.docx)');
+      if (!result.cancelled) showToast(result.note ?? tr('✦ 已导出 Word (.docx)', '✦ Exported Word (.docx)'));
       return;
     }
 
     if (format === 'png') {
-      showToast('正在渲染高清 PNG 长图…', 10000);
+      showToast(tr('正在渲染高清 PNG 长图…', 'Rendering high-DPI PNG image…'), 10000);
       const { renderDocumentToPngBase64 } = await import('./editor/export');
       const pngBase64 = await renderDocumentToPngBase64({ title, markdown: md, dark });
       const result = await sendBridgeRequest<{ cancelled?: boolean; note?: string }>('export:file', {
@@ -1662,20 +1773,20 @@ async function exportDocument(format: 'html' | 'pdf' | 'word' | 'png'): Promise<
         dark,
         pngBase64
       });
-      if (!result.cancelled) showToast(result.note ?? '✦ 已导出 PNG 图片');
+      if (!result.cancelled) showToast(result.note ?? tr('✦ 已导出 PNG 图片', '✦ Exported PNG image'));
     }
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '导出失败');
+    showToast(error instanceof Error ? error.message : tr('导出失败', 'Export failed'));
   }
 }
 
 async function printDocument(): Promise<void> {
   if (state.view !== 'editor') {
-    showToast('请先打开文档再打印');
+    showToast(tr('请先打开文档再打印', 'Please open a document before printing'));
     return;
   }
   try {
-    showToast('正在准备打印（渲染图表与图片）…', 5000);
+    showToast(tr('正在准备打印（渲染图表与图片）…', 'Preparing print view (diagrams & images)…'), 5000);
     const storage = normalizeMarkdown(getCurrentMarkdown());
     const forPrint = await expandImagesForDisplay(storage);
     const { printInApp } = await import('./editor/print');
@@ -1685,12 +1796,12 @@ async function printDocument(): Promise<void> {
       dark: false
     });
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '打印失败');
+    showToast(error instanceof Error ? error.message : tr('打印失败', 'Print failed'));
   }
 }
 
 async function checkForUpdates(): Promise<void> {
-  showToast('正在检查更新…', 12_000);
+  showToast(tr('正在检查更新…', 'Checking for updates…'), 12_000);
   try {
     const result = await sendBridgeRequest<UpdateCheckResult>('app:checkUpdate', {});
     state.updateDialog = result;
@@ -1699,7 +1810,7 @@ async function checkForUpdates(): Promise<void> {
       ok: false,
       configured: true,
       currentVersion: __APP_VERSION__,
-      message: error instanceof Error ? error.message : '检查更新失败',
+      message: error instanceof Error ? error.message : tr('检查更新失败', 'Update check failed'),
       htmlUrl: 'https://github.com/AonagiYuna/MahoDown/releases',
       releasesUrl: 'https://github.com/AonagiYuna/MahoDown/releases',
       repoUrl: 'https://github.com/AonagiYuna/MahoDown'
@@ -1718,34 +1829,34 @@ async function openExternalUrl(url: string): Promise<void> {
   try {
     await sendBridgeRequest('app:openExternal', { url: target });
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '无法打开链接');
+    showToast(error instanceof Error ? error.message : tr('无法打开链接', 'Failed to open link'));
   }
 }
 
 async function applyInAppUpdate(): Promise<void> {
   const info = state.updateDialog;
   if (!info?.updateAvailable) {
-    showToast('当前已是最新版本');
+    showToast(tr('当前已是最新版本', 'You are already on the latest version'));
     return;
   }
   if (state.view === 'editor' && anyTabDirty()) {
-    const choice = await askUnsavedChanges('安装更新');
+    const choice = await askUnsavedChanges(tr('安装更新', 'installing the update'));
     if (choice === 'cancel') return;
     if (choice === 'save') {
       const saved = await saveAllDirtyTabs();
       if (!saved) return;
     }
   }
-  showToast('正在下载更新，请稍候…', 120_000);
+  showToast(tr('正在下载更新，请稍候…', 'Downloading update, please wait…'), 120_000);
   try {
     const result = await sendBridgeRequest<{ skipped?: boolean; message?: string }>('app:applyUpdate', {});
     if (result.skipped) {
-      showToast(result.message || '已是最新版本');
+      showToast(result.message || tr('已是最新版本', 'Already up to date'));
       return;
     }
-    showToast(result.message || '安装程序已启动，应用即将退出', 8_000);
+    showToast(result.message || tr('安装程序已启动，应用即将退出', 'Installer started; MahoDown will now exit'), 8_000);
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '更新失败');
+    showToast(error instanceof Error ? error.message : tr('更新失败', 'Update failed'));
   }
 }
 
@@ -1753,7 +1864,7 @@ async function applyInAppUpdate(): Promise<void> {
 
 async function newDocument(inNewTab = false): Promise<void> {
   if (!inNewTab && state.view === 'editor' && state.tabs.length <= 1 && recomputeDirty(false)) {
-    const choice = await askUnsavedChanges('新建文档');
+    const choice = await askUnsavedChanges(tr('新建文档', 'creating a new document'));
     if (choice === 'cancel') return;
     if (choice === 'save') {
       const saved = await saveDocument(false);
@@ -1762,16 +1873,16 @@ async function newDocument(inNewTab = false): Promise<void> {
   }
 
   if (typeof window.__TAURI_INTERNALS__ === 'undefined' && !window.chrome?.webview) {
-    openDocumentInTab('# 未命名文档\n\n开始书写…\n', undefined, false);
+    openDocumentInTab(blankDocumentMarkdown(), undefined, false);
     return;
   }
   try {
     const result = await sendBridgeRequest<{ cancelled?: boolean; markdown?: string }>('file:new', {});
     if (result.cancelled) return;
-    const md = result.markdown ?? '# 未命名文档\n\n开始书写…\n';
+    const md = result.markdown ?? blankDocumentMarkdown();
     openDocumentInTab(md, undefined, false);
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '新建失败');
+    showToast(error instanceof Error ? error.message : tr('新建失败', 'Failed to create document'));
   }
 }
 
@@ -1787,7 +1898,7 @@ async function openDocument(path?: string): Promise<void> {
     void loadRecent();
     void refreshDirectoryTree();
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '打开失败');
+    showToast(error instanceof Error ? error.message : tr('打开失败', 'Failed to open file'));
   }
 }
 
@@ -1809,7 +1920,7 @@ async function saveDocument(saveAs = false): Promise<boolean> {
     state.externalConflict = null;
     renderBanners();
     markClean(markdown);
-    showToast('✦ 已保存');
+    showToast(tr('✦ 已保存', '✦ Saved'));
     void loadRecent();
     void refreshDirectoryTree();
     updateDocNameChrome();
@@ -1824,7 +1935,7 @@ async function saveDocument(saveAs = false): Promise<boolean> {
     }, 300);
     return true;
   } catch (error) {
-    showToast(error instanceof Error ? error.message : '保存失败');
+    showToast(error instanceof Error ? error.message : tr('保存失败', 'Failed to save'));
     return false;
   } finally {
     saveInFlight = false;
@@ -1836,10 +1947,12 @@ function formatCurrentCjkSpacing(): void {
   const current = getCurrentMarkdown();
   const formatted = formatCjkSpacing(current);
   if (normalizeMarkdown(formatted) === normalizeMarkdown(current)) {
-    showToast('中英文空格已规范，无需调整');
+    showToast(tr('中英文空格已规范，无需调整', 'CJK/Latin spacing is already formatted'));
     return;
   }
-  void applyContentReplace(formatted).then(() => showToast('✦ 已完成中英文空格排版'));
+  void applyContentReplace(formatted).then(() =>
+    showToast(tr('✦ 已完成中英文空格排版', '✦ Formatted CJK/Latin spacing'))
+  );
 }
 
 // ==================== Focus Pill Timer & Chrome State ====================
@@ -1866,18 +1979,21 @@ function updateFocusPill(): void {
   }
   const words = countWords(state.markdown);
   const delta = Math.max(0, words - state.sessionStartWords);
-  const atmName = ATMOSPHERES.find((a) => a.id === state.atmosphere)?.title ?? '宣纸';
+  const atmName = getAtmospheres().find((a) => a.id === state.atmosphere)?.title ?? tr('宣纸', 'Paper');
+  const wordsLabel = isZh()
+    ? `${words.toLocaleString('zh-CN')} 字`
+    : `${words.toLocaleString('en-US')} words`;
   focusSlot.innerHTML = `
     <div class="focus-pill">
-      <strong>✦ 专注</strong>
-      <span data-status-words>${words.toLocaleString('zh-CN')} 字</span>
+      <strong>✦ ${tr('专注', 'Focus')}</strong>
+      <span data-status-words>${wordsLabel}</span>
       <span class="focus-delta" data-focus-delta>${delta > 0 ? `+${delta}` : ''}</span>
       <span class="focus-sep"></span>
-      <button type="button" class="focus-mini-btn ${state.focusTimerRunning ? 'on' : ''}" data-focus-timer title="点击开始/暂停计时 · 右键归零">${state.focusTimerRunning ? '⏸' : '▶'} <span data-focus-timer-txt>${formatTimer(state.focusTimerSeconds)}</span></button>
-      <button type="button" class="focus-mini-btn ${state.typewriterMode ? 'on' : ''}" data-focus-typewriter title="打字机居中滚动">打字机</button>
-      <button type="button" class="focus-mini-btn ${state.focusSpotlight ? 'on' : ''}" data-focus-spotlight title="段落聚光灯">聚光灯</button>
-      <button type="button" class="focus-mini-btn" data-focus-atm title="切换写作氛围">${escapeHtml(atmName)}</button>
-      <button type="button" class="focus-mini-btn" data-focus-exit title="退出专注 Ctrl+E">退出</button>
+      <button type="button" class="focus-mini-btn ${state.focusTimerRunning ? 'on' : ''}" data-focus-timer title="${tr('点击开始/暂停计时 · 右键归零', 'Click to start/pause · Right-click to reset')}">${state.focusTimerRunning ? '⏸' : '▶'} <span data-focus-timer-txt>${formatTimer(state.focusTimerSeconds)}</span></button>
+      <button type="button" class="focus-mini-btn ${state.typewriterMode ? 'on' : ''}" data-focus-typewriter title="${tr('打字机居中滚动', 'Typewriter Scrolling')}">${tr('打字机', 'Typewriter')}</button>
+      <button type="button" class="focus-mini-btn ${state.focusSpotlight ? 'on' : ''}" data-focus-spotlight title="${tr('段落聚光灯', 'Paragraph Spotlight')}">${tr('聚光灯', 'Spotlight')}</button>
+      <button type="button" class="focus-mini-btn" data-focus-atm title="${tr('切换写作氛围', 'Cycle Atmosphere')}">${escapeHtml(atmName)}</button>
+      <button type="button" class="focus-mini-btn" data-focus-exit title="${tr('退出专注', 'Exit Focus')} ${escapeHtml(modKey('Ctrl+E'))}">${tr('退出', 'Exit')}</button>
     </div>`;
 
   const timerBtn = focusSlot.querySelector<HTMLElement>('[data-focus-timer]');
@@ -1965,74 +2081,75 @@ function renderAppMenuHtml(): string {
   const k = (s: string) => escapeHtml(modKey(s));
   const themeSeg = (id: 'system' | 'light' | 'dark', label: string) =>
     `<button type="button" class="menu-theme-opt ${state.themePreference === id ? 'active' : ''}" data-theme-pref="${id}">${label}</button>`;
+  const atmTitle = getAtmospheres().find((a) => a.id === state.atmosphere)?.title ?? '';
 
   return `
   <div class="menu-backdrop" data-menu-backdrop></div>
-  <div class="app-menu" role="menu" aria-label="主菜单">
-    <div class="menu-section-label">文件</div>
-    <button type="button" class="menu-item" data-menu="new">新建标签<span class="kbd">${k('Ctrl+T')}</span></button>
-    <button type="button" class="menu-item" data-menu="open">打开文件…<span class="kbd">${k('Ctrl+O')}</span></button>
-    <button type="button" class="menu-item" data-menu="open-folder">打开文件夹…</button>
-    <button type="button" class="menu-item" data-menu="save">保存<span class="kbd">${k('Ctrl+S')}</span></button>
-    <button type="button" class="menu-item" data-menu="saveas">另存为…<span class="kbd">${k('Ctrl+Shift+S')}</span></button>
-    <div class="menu-section-label" style="margin-top:4px">导出 / 打印</div>
-    <button type="button" class="menu-item" data-menu="print">打印 / PDF…<span class="kbd">${k('Ctrl+P')}</span></button>
+  <div class="app-menu" role="menu" aria-label="${tr('主菜单', 'Main Menu')}">
+    <div class="menu-section-label">${tr('文件', 'File')}</div>
+    <button type="button" class="menu-item" data-menu="new">${tr('新建标签', 'New Tab')}<span class="kbd">${k('Ctrl+T')}</span></button>
+    <button type="button" class="menu-item" data-menu="open">${tr('打开文件…', 'Open File…')}<span class="kbd">${k('Ctrl+O')}</span></button>
+    <button type="button" class="menu-item" data-menu="open-folder">${tr('打开文件夹…', 'Open Folder…')}</button>
+    <button type="button" class="menu-item" data-menu="save">${tr('保存', 'Save')}<span class="kbd">${k('Ctrl+S')}</span></button>
+    <button type="button" class="menu-item" data-menu="saveas">${tr('另存为…', 'Save As…')}<span class="kbd">${k('Ctrl+Shift+S')}</span></button>
+    <div class="menu-section-label" style="margin-top:4px">${tr('导出 / 打印', 'Export & Print')}</div>
+    <button type="button" class="menu-item" data-menu="print">${tr('打印 / PDF…', 'Print / PDF…')}<span class="kbd">${k('Ctrl+P')}</span></button>
     <div class="menu-item menu-parent" tabindex="0" role="menuitem" aria-haspopup="true">
-      <span>导出</span><span class="chev">›</span>
-      <div class="menu-sub" role="menu" aria-label="导出格式">
-        <button type="button" class="menu-item" data-menu="export-html">HTML<span class="kbd">单文件网页</span></button>
-        <button type="button" class="menu-item" data-menu="export-pdf">PDF<span class="kbd">打印另存</span></button>
-        <button type="button" class="menu-item" data-menu="export-word">Word<span class="kbd">含图/表格</span></button>
-        <button type="button" class="menu-item" data-menu="export-png">PNG<span class="kbd">高清长图</span></button>
+      <span>${tr('导出', 'Export')}</span><span class="chev">›</span>
+      <div class="menu-sub" role="menu" aria-label="${tr('导出格式', 'Export Formats')}">
+        <button type="button" class="menu-item" data-menu="export-html">HTML<span class="kbd">${tr('单文件网页', 'Standalone')}</span></button>
+        <button type="button" class="menu-item" data-menu="export-pdf">PDF<span class="kbd">${tr('打印另存', 'Print PDF')}</span></button>
+        <button type="button" class="menu-item" data-menu="export-word">Word<span class="kbd">${tr('含图/表格', 'Native .docx')}</span></button>
+        <button type="button" class="menu-item" data-menu="export-png">PNG<span class="kbd">${tr('高清长图', 'High-DPI')}</span></button>
       </div>
     </div>
 
-    <div class="menu-section-label menu-section-divider">视图与氛围</div>
-    <div class="menu-item menu-item-static">主题
+    <div class="menu-section-label menu-section-divider">${tr('视图与氛围', 'View & Atmosphere')}</div>
+    <div class="menu-item menu-item-static">${tr('主题', 'Theme')}
       <span class="menu-theme-seg">
-        ${themeSeg('system', '系统')}
-        ${themeSeg('light', '浅')}
-        ${themeSeg('dark', '深')}
+        ${themeSeg('system', tr('系统', 'Auto'))}
+        ${themeSeg('light', tr('浅', 'Light'))}
+        ${themeSeg('dark', tr('深', 'Dark'))}
       </span>
     </div>
     <div class="menu-item menu-parent" tabindex="0" role="menuitem" aria-haspopup="true">
-      <span>写作氛围与视图</span><span class="chev">›</span>
-      <div class="menu-sub" role="menu" aria-label="写作氛围与视图">
-        <button type="button" class="menu-item" data-menu="cycle-atm">切换氛围<span class="kbd">${escapeHtml(ATMOSPHERES.find((a) => a.id === state.atmosphere)?.title ?? '')}</span></button>
-        <button type="button" class="menu-item" data-menu="typewriter">打字机居中滚动${state.typewriterMode ? '<span class="menu-check">✦</span>' : ''}</button>
-        <button type="button" class="menu-item" data-menu="spotlight">段落聚光灯${state.focusSpotlight ? '<span class="menu-check">✦</span>' : ''}</button>
-        <button type="button" class="menu-item" data-menu="outline">侧栏（大纲/文件）${state.showOutline ? '<span class="menu-check">✦</span>' : ''}</button>
-        <button type="button" class="menu-item" data-menu="status">状态栏${state.showStatus ? '<span class="menu-check">✦</span>' : ''}</button>
+      <span>${tr('写作氛围与视图', 'Atmosphere & Layout')}</span><span class="chev">›</span>
+      <div class="menu-sub" role="menu" aria-label="${tr('写作氛围与视图', 'Atmosphere & Layout')}">
+        <button type="button" class="menu-item" data-menu="cycle-atm">${tr('切换氛围', 'Atmosphere')}<span class="kbd">${escapeHtml(atmTitle)}</span></button>
+        <button type="button" class="menu-item" data-menu="typewriter">${tr('打字机居中滚动', 'Typewriter Mode')}${state.typewriterMode ? '<span class="menu-check">✦</span>' : ''}</button>
+        <button type="button" class="menu-item" data-menu="spotlight">${tr('段落聚光灯', 'Paragraph Spotlight')}${state.focusSpotlight ? '<span class="menu-check">✦</span>' : ''}</button>
+        <button type="button" class="menu-item" data-menu="outline">${tr('侧栏（大纲/文件）', 'Sidebar (Outline / Files)')}${state.showOutline ? '<span class="menu-check">✦</span>' : ''}</button>
+        <button type="button" class="menu-item" data-menu="status">${tr('状态栏', 'Status Bar')}${state.showStatus ? '<span class="menu-check">✦</span>' : ''}</button>
       </div>
     </div>
 
-    <div class="menu-section-label menu-section-divider">工具</div>
-    <button type="button" class="menu-item" data-menu="search">查找 / 正则…<span class="kbd">${k('Ctrl+F')}</span></button>
-    <button type="button" class="menu-item" data-menu="replace">替换…<span class="kbd">${k('Ctrl+H')}</span></button>
+    <div class="menu-section-label menu-section-divider">${tr('工具', 'Tools')}</div>
+    <button type="button" class="menu-item" data-menu="search">${tr('查找 / 正则…', 'Find / Regex…')}<span class="kbd">${k('Ctrl+F')}</span></button>
+    <button type="button" class="menu-item" data-menu="replace">${tr('替换…', 'Replace…')}<span class="kbd">${k('Ctrl+H')}</span></button>
     <div class="menu-item menu-parent" tabindex="0" role="menuitem" aria-haspopup="true">
-      <span>图片与排版</span><span class="chev">›</span>
-      <div class="menu-sub" role="menu" aria-label="图片与排版">
-        <button type="button" class="menu-item" data-menu="upload-all">上传全部本地图片</button>
-        <button type="button" class="menu-item" data-menu="cleanup-img">清理未引用本地图片</button>
-        <button type="button" class="menu-item" data-menu="format-cjk">中英文空格排版</button>
+      <span>${tr('图片与排版', 'Images & Formatting')}</span><span class="chev">›</span>
+      <div class="menu-sub" role="menu" aria-label="${tr('图片与排版', 'Images & Formatting')}">
+        <button type="button" class="menu-item" data-menu="upload-all">${tr('上传全部本地图片', 'Upload All Local Images')}</button>
+        <button type="button" class="menu-item" data-menu="cleanup-img">${tr('清理未引用本地图片', 'Clean Unused Local Images')}</button>
+        <button type="button" class="menu-item" data-menu="format-cjk">${tr('中英文空格排版', 'Format CJK/Latin Spacing')}</button>
       </div>
     </div>
     <div class="menu-item menu-parent" tabindex="0" role="menuitem" aria-haspopup="true">
-      <span>✦ AI 处理</span><span class="chev">›</span>
-      <div class="menu-sub" role="menu" aria-label="AI 处理">
-        <button type="button" class="menu-item" data-menu="ai-chat">✦ AI 对话…<span class="kbd">侧栏</span></button>
-        <button type="button" class="menu-item" data-menu="ai-polish">润色选中</button>
-        <button type="button" class="menu-item" data-menu="ai-continue">续写下一段</button>
-        <button type="button" class="menu-item" data-menu="ai-translate">翻译选中</button>
+      <span>✦ ${tr('AI 处理', 'AI Assistant')}</span><span class="chev">›</span>
+      <div class="menu-sub" role="menu" aria-label="${tr('AI 处理', 'AI Assistant')}">
+        <button type="button" class="menu-item" data-menu="ai-chat">✦ ${tr('AI 对话…', 'AI Chat…')}<span class="kbd">${tr('侧栏', 'Panel')}</span></button>
+        <button type="button" class="menu-item" data-menu="ai-polish">${tr('润色选中', 'Polish Selection')}</button>
+        <button type="button" class="menu-item" data-menu="ai-continue">${tr('续写下一段', 'Continue Writing')}</button>
+        <button type="button" class="menu-item" data-menu="ai-translate">${tr('翻译选中', 'Translate Selection')}</button>
       </div>
     </div>
-    <button type="button" class="menu-item" data-menu="history">版本历史<span class="kbd">${k('Ctrl+Shift+H')}</span></button>
-    <button type="button" class="menu-item" data-menu="settings">设置…<span class="kbd">${k('Ctrl+,')}</span></button>
+    <button type="button" class="menu-item" data-menu="history">${tr('版本历史', 'Version History')}<span class="kbd">${k('Ctrl+Shift+H')}</span></button>
+    <button type="button" class="menu-item" data-menu="settings">${tr('设置…', 'Settings…')}<span class="kbd">${k('Ctrl+,')}</span></button>
 
-    <div class="menu-section-label menu-section-divider">帮助</div>
-    <button type="button" class="menu-item" data-menu="shortcuts">快捷键一览</button>
-    <button type="button" class="menu-item" data-menu="update">检查更新</button>
-    <button type="button" class="menu-item" data-menu="about">关于</button>
+    <div class="menu-section-label menu-section-divider">${tr('帮助', 'Help')}</div>
+    <button type="button" class="menu-item" data-menu="shortcuts">${tr('快捷键一览', 'Keyboard Shortcuts')}</button>
+    <button type="button" class="menu-item" data-menu="update">${tr('检查更新', 'Check for Updates')}</button>
+    <button type="button" class="menu-item" data-menu="about">${tr('关于', 'About')}</button>
   </div>`;
 }
 
@@ -2189,25 +2306,29 @@ function runMenuCommand(cmd: string | undefined): void {
 function getPaletteItems(): PaletteItem[] {
   const q = state.paletteQuery.trim().toLowerCase();
   const all: PaletteItem[] = [
-    { id: 'save', label: '保存', kbd: 'Ctrl+S', run: () => void saveDocument(false) },
-    { id: 'saveas', label: '另存为…', kbd: 'Ctrl+Shift+S', run: () => void saveDocument(true) },
-    { id: 'open', label: '打开文件…', kbd: 'Ctrl+O', run: () => void openDocument() },
-    { id: 'open-folder', label: '打开文件夹到侧栏…', run: () => void pickWorkspaceFolder() },
-    { id: 'new-tab', label: '新建标签页', kbd: 'Ctrl+T', run: () => void newDocument(true) },
-    { id: 'goto-line', label: '跳转到行…', kbd: 'Ctrl+G', run: () => openGotoLineDialog() },
+    { id: 'save', label: tr('保存', 'Save'), kbd: 'Ctrl+S', run: () => void saveDocument(false) },
+    { id: 'saveas', label: tr('另存为…', 'Save As…'), kbd: 'Ctrl+Shift+S', run: () => void saveDocument(true) },
+    { id: 'open', label: tr('打开文件…', 'Open File…'), kbd: 'Ctrl+O', run: () => void openDocument() },
+    { id: 'open-folder', label: tr('打开文件夹到侧栏…', 'Open Folder in Sidebar…'), run: () => void pickWorkspaceFolder() },
+    { id: 'new-tab', label: tr('新建标签页', 'New Tab'), kbd: 'Ctrl+T', run: () => void newDocument(true) },
+    { id: 'goto-line', label: tr('跳转到行…', 'Go to Line…'), kbd: 'Ctrl+G', run: () => openGotoLineDialog() },
     {
       id: 'focus',
-      label: '切换专注模式',
+      label: tr('切换专注模式', 'Toggle Focus Mode'),
       kbd: 'Ctrl+E',
       run: () => {
         state.focus = !state.focus;
         updateChromeClasses();
       }
     },
-    { id: 'cycle-atm', label: '切换写作氛围（宣纸/羊皮纸/森雾/极光）', run: () => cycleAtmosphere() },
+    {
+      id: 'cycle-atm',
+      label: tr('切换写作氛围（宣纸/羊皮纸/森雾/极光）', 'Cycle Writing Atmosphere (Paper / Sepia / Forest / Aurora)'),
+      run: () => cycleAtmosphere()
+    },
     {
       id: 'typewriter',
-      label: '切换打字机居中滚动',
+      label: tr('切换打字机居中滚动', 'Toggle Typewriter Scrolling'),
       run: () => {
         state.typewriterMode = !state.typewriterMode;
         applyEditorPreferences();
@@ -2216,7 +2337,7 @@ function getPaletteItems(): PaletteItem[] {
     },
     {
       id: 'spotlight',
-      label: '切换段落聚光灯',
+      label: tr('切换段落聚光灯', 'Toggle Paragraph Spotlight'),
       run: () => {
         state.focusSpotlight = !state.focusSpotlight;
         applyEditorPreferences();
@@ -2225,7 +2346,7 @@ function getPaletteItems(): PaletteItem[] {
     },
     {
       id: 'settings',
-      label: '打开设置',
+      label: tr('打开设置', 'Open Settings'),
       kbd: 'Ctrl+,',
       run: () => {
         state.settingsOpen = true;
@@ -2234,7 +2355,7 @@ function getPaletteItems(): PaletteItem[] {
     },
     {
       id: 'history',
-      label: '版本历史',
+      label: tr('版本历史', 'Version History'),
       kbd: 'Ctrl+Shift+H',
       run: () => {
         state.historyOpen = true;
@@ -2242,24 +2363,24 @@ function getPaletteItems(): PaletteItem[] {
         void loadHistory().then(() => renderOverlays());
       }
     },
-    { id: 'snapshot', label: '保存版本快照', run: () => void saveHistorySnapshot('manual') },
-    { id: 'print', label: '打印 / 导出 PDF…', kbd: 'Ctrl+P', run: () => void printDocument() },
-    { id: 'export-html', label: '导出 HTML', run: () => void exportDocument('html') },
-    { id: 'export-word', label: '导出 Word (.docx 含图片与图表)', run: () => void exportDocument('word') },
-    { id: 'export-png', label: '导出 PNG 长图', run: () => void exportDocument('png') },
-    { id: 'upload-all', label: '上传全部本地图片到图床', run: () => void uploadAllLocalImages() },
-    { id: 'cleanup-img', label: '扫描并清理未引用本地图片', run: () => void cleanupUnusedLocalImages() },
-    { id: 'format-cjk', label: '格式化全文中英文空格', run: () => formatCurrentCjkSpacing() },
-    { id: 'search', label: '查找（支持正则 / 全词）', kbd: 'Ctrl+F', run: () => openFindBar(false) },
-    { id: 'replace', label: '替换', kbd: 'Ctrl+H', run: () => openFindBar(true) },
-    { id: 'mode-rich', label: '切换到富文本', run: () => setMode('rich') },
-    { id: 'mode-split', label: '切换到分屏', run: () => setMode('split') },
-    { id: 'mode-src', label: '切换到源码', run: () => setMode('src') },
-    { id: 'ai-chat', label: '✦ 打开 AI 对话侧栏', kbd: 'AI', run: () => openAiPanel() },
-    { id: 'ai-polish', label: '✦ 润色选中内容', kbd: 'AI', run: () => void runAiAction('polish') },
-    { id: 'ai-continue', label: '续写下一段', kbd: 'AI', run: () => void runAiAction('continue') },
-    { id: 'ai-translate', label: '翻译选中内容', kbd: 'AI', run: () => void runAiAction('translate') },
-    { id: 'check-update', label: '检查更新…', run: () => void checkForUpdates() }
+    { id: 'snapshot', label: tr('保存版本快照', 'Save Version Snapshot'), run: () => void saveHistorySnapshot('manual') },
+    { id: 'print', label: tr('打印 / 导出 PDF…', 'Print / Export PDF…'), kbd: 'Ctrl+P', run: () => void printDocument() },
+    { id: 'export-html', label: tr('导出 HTML', 'Export HTML'), run: () => void exportDocument('html') },
+    { id: 'export-word', label: tr('导出 Word (.docx 含图片与图表)', 'Export Word (.docx with images & diagrams)'), run: () => void exportDocument('word') },
+    { id: 'export-png', label: tr('导出 PNG 长图', 'Export High-DPI PNG'), run: () => void exportDocument('png') },
+    { id: 'upload-all', label: tr('上传全部本地图片到图床', 'Upload All Local Images to Host'), run: () => void uploadAllLocalImages() },
+    { id: 'cleanup-img', label: tr('扫描并清理未引用本地图片', 'Scan & Clean Unused Local Images'), run: () => void cleanupUnusedLocalImages() },
+    { id: 'format-cjk', label: tr('格式化全文中英文空格', 'Format CJK/Latin Spacing'), run: () => formatCurrentCjkSpacing() },
+    { id: 'search', label: tr('查找（支持正则 / 全词）', 'Find (Regex / Whole Word)'), kbd: 'Ctrl+F', run: () => openFindBar(false) },
+    { id: 'replace', label: tr('替换', 'Find & Replace'), kbd: 'Ctrl+H', run: () => openFindBar(true) },
+    { id: 'mode-rich', label: tr('切换到富文本', 'Switch to Rich Mode'), run: () => setMode('rich') },
+    { id: 'mode-split', label: tr('切换到分屏', 'Switch to Split Mode'), run: () => setMode('split') },
+    { id: 'mode-src', label: tr('切换到源码', 'Switch to Source Mode'), run: () => setMode('src') },
+    { id: 'ai-chat', label: tr('✦ 打开 AI 对话侧栏', '✦ Open AI Chat Panel'), kbd: 'AI', run: () => openAiPanel() },
+    { id: 'ai-polish', label: tr('✦ 润色选中内容', '✦ Polish Selection'), kbd: 'AI', run: () => void runAiAction('polish') },
+    { id: 'ai-continue', label: tr('续写下一段', 'Continue Next Paragraph'), kbd: 'AI', run: () => void runAiAction('continue') },
+    { id: 'ai-translate', label: tr('翻译选中内容', 'Translate Selection'), kbd: 'AI', run: () => void runAiAction('translate') },
+    { id: 'check-update', label: tr('检查更新…', 'Check for Updates…'), run: () => void checkForUpdates() }
   ];
   return all.filter((item) => !q || item.label.toLowerCase().includes(q));
 }
@@ -2551,7 +2672,7 @@ function mountEditorStage(): void {
   } else if (state.mode === 'split') {
     stage.innerHTML = `
       <div class="source-pane"><div class="cm-host" data-source-root></div></div>
-      <div class="split-divider" data-split-divider title="拖动调整分屏宽度 · 双击还原 1:1"></div>
+      <div class="split-divider" data-split-divider title="${tr('拖动调整分屏宽度 · 双击还原 1:1', 'Drag to resize split · Double-click to reset 1:1')}"></div>
       <div class="preview-pane"><div class="prose" data-preview></div></div>`;
     refreshSplitPreview();
     mountSourceIntoStage();
@@ -2660,7 +2781,7 @@ function mountRichIntoStage(): void {
     })
     .catch(() => {
       suppressRichChange = false;
-      if (richRoot === mountToken) showToast('富文本编辑器加载失败');
+      if (richRoot === mountToken) showToast(tr('富文本编辑器加载失败', 'Failed to load rich editor'));
     });
 }
 
@@ -2715,7 +2836,7 @@ function mountSourceIntoStage(): void {
       if (state.searchOpen) runFind(false);
     })
     .catch(() => {
-      if (sourceRoot === mountToken) showToast('源码编辑器加载失败');
+      if (sourceRoot === mountToken) showToast(tr('源码编辑器加载失败', 'Failed to load source editor'));
     });
 }
 
@@ -2747,7 +2868,7 @@ function mountWelcomeView(): void {
         </button>`
         )
         .join('')
-    : `<div style="font-size:12px;color:var(--muted);padding:8px">暂无最近文档</div>`;
+    : `<div style="font-size:12px;color:var(--muted);padding:8px">${tr('暂无最近文档', 'No recent documents')}</div>`;
 
   app.innerHTML = `
   <div class="welcome">
@@ -2759,14 +2880,14 @@ function mountWelcomeView(): void {
     <div class="welcome-body">
       <div class="welcome-logo">${hatSvg(50)}</div>
       <div class="welcome-title">Maho<span>Down</span></div>
-      <div class="welcome-sub">小巧精致的 Markdown 编辑器</div>
+      <div class="welcome-sub">${tr('小巧精致的 Markdown 编辑器', 'A lightweight, refined Markdown editor')}</div>
       <div class="welcome-ver" style="font-size:11px;color:var(--muted);opacity:.75;margin-top:2px">v${__APP_VERSION__} · build ${__BUILD_TIME__}</div>
       <div class="welcome-actions">
-        <button class="btn-primary" type="button" data-action="new">✦ 新建文档</button>
-        <button class="btn-secondary" type="button" data-action="open">打开文件…</button>
+        <button class="btn-primary" type="button" data-action="new">✦ ${tr('新建文档', 'New Document')}</button>
+        <button class="btn-secondary" type="button" data-action="open">${tr('打开文件…', 'Open File…')}</button>
       </div>
       <div class="recent">
-        <div class="recent-label">最近文档</div>
+        <div class="recent-label">${tr('最近文档', 'Recent Documents')}</div>
         ${recent}
       </div>
     </div>
@@ -2792,36 +2913,38 @@ function mountWelcomeView(): void {
 function mountEditorShell(): void {
   mountedView = 'editor';
   const words = countWords(state.markdown);
-  const hostLabel = HOSTS.find((h) => h.id === state.defaultHost)?.title ?? '本地';
+  const hostLabel = getHosts().find((h) => h.id === state.defaultHost)?.title ?? tr('本地', 'Local');
+  const localeFmt = isZh() ? 'zh-CN' : 'en-US';
+  const readMins = estimateReadMinutes(words);
 
   app.innerHTML = `
   <div class="shell" data-shell>
     <div class="titlebar">
       <div class="title-left">
-        <button type="button" class="brand-mark brand-menu-btn" data-action="toggle-menu" title="主菜单">
+        <button type="button" class="brand-mark brand-menu-btn" data-action="toggle-menu" title="${tr('主菜单', 'Main Menu')}">
           ${hatSvg(11)}
         </button>
         <span class="doc-icon" aria-hidden="true">${bookSvg()}</span>
         <span class="doc-name" data-doc-name>${escapeHtml(fileName())}</span>
-        <span class="save-state" data-save-state>${isSavedToDisk() ? '✦ 已保存' : '✦ 未保存'}</span>
+        <span class="save-state" data-save-state>${isSavedToDisk() ? tr('✦ 已保存', '✦ Saved') : tr('✦ 未保存', '✦ Unsaved')}</span>
         <div class="title-drag" data-tauri-drag-region aria-hidden="true"></div>
       </div>
       <div class="title-center">
-        <div class="seg" role="tablist" aria-label="编辑模式">
+        <div class="seg" role="tablist" aria-label="${tr('编辑模式', 'Editor Mode')}">
           <span class="seg-indicator" data-mode-indicator aria-hidden="true"></span>
-          <button type="button" class="${state.mode === 'src' ? 'active' : ''}" data-mode="src" title="源码">‹/›</button>
-          <button type="button" class="${state.mode === 'split' ? 'active' : ''}" data-mode="split" title="分屏">
+          <button type="button" class="${state.mode === 'src' ? 'active' : ''}" data-mode="src" title="${tr('源码', 'Source')}">‹/›</button>
+          <button type="button" class="${state.mode === 'split' ? 'active' : ''}" data-mode="split" title="${tr('分屏', 'Split')}">
             <span class="split-glyph"><i></i><i class="fill"></i></span>
           </button>
-          <button type="button" class="${state.mode === 'rich' ? 'active' : ''}" data-mode="rich" title="富文本">
-            <span class="rich-glyph">${bookSvg()}</span>富文本
+          <button type="button" class="${state.mode === 'rich' ? 'active' : ''}" data-mode="rich" title="${tr('富文本', 'Rich')}">
+            <span class="rich-glyph">${bookSvg()}</span>${tr('富文本', 'Rich')}
           </button>
         </div>
-        <button class="focus-toggle ${state.focus ? 'on' : ''}" type="button" data-action="toggle-focus" title="专注模式 Ctrl+E">
-          <span>专注</span>
+        <button class="focus-toggle ${state.focus ? 'on' : ''}" type="button" data-action="toggle-focus" title="${tr('专注模式', 'Focus Mode')} ${escapeHtml(modKey('Ctrl+E'))}">
+          <span>${tr('专注', 'Focus')}</span>
           <span class="track"><span class="knob"></span></span>
         </button>
-        <button type="button" class="ai-toggle ${state.aiPanelOpen ? 'on' : ''}" data-action="toggle-ai" title="AI 助手 · 与文档对话">✦ AI</button>
+        <button type="button" class="ai-toggle ${state.aiPanelOpen ? 'on' : ''}" data-action="toggle-ai" title="${tr('AI 助手 · 与文档对话', 'AI Assistant · Chat with document')}">✦ AI</button>
       </div>
       <div class="title-right">
         <div class="title-drag" data-tauri-drag-region aria-hidden="true"></div>
@@ -2831,12 +2954,12 @@ function mountEditorShell(): void {
     <div class="main" data-main>
       <aside class="outline" data-outline-panel>
         <div class="sidebar-tabs" role="tablist">
-          <button type="button" class="sidebar-tab-btn ${state.sidebarTab === 'outline' ? 'active' : ''}" data-sidebar-tab="outline">大纲</button>
-          <button type="button" class="sidebar-tab-btn ${state.sidebarTab === 'files' ? 'active' : ''}" data-sidebar-tab="files">文件</button>
+          <button type="button" class="sidebar-tab-btn ${state.sidebarTab === 'outline' ? 'active' : ''}" data-sidebar-tab="outline">${tr('大纲', 'Outline')}</button>
+          <button type="button" class="sidebar-tab-btn ${state.sidebarTab === 'files' ? 'active' : ''}" data-sidebar-tab="files">${tr('文件', 'Files')}</button>
         </div>
         <div class="sidebar-body" data-sidebar-body></div>
       </aside>
-      <div class="sidebar-resizer" data-sidebar-resizer title="拖动调整侧栏宽度 · 双击还原"></div>
+      <div class="sidebar-resizer" data-sidebar-resizer title="${tr('拖动调整侧栏宽度 · 双击还原', 'Drag to resize sidebar · Double-click to reset')}"></div>
       <div class="editor-pane">
         <div class="doc-tabbar" data-tabbar role="tablist" hidden></div>
         <div data-banner-slot hidden></div>
@@ -2850,13 +2973,13 @@ function mountEditorShell(): void {
       <div class="toast" data-toast hidden></div>
     </div>
     <div class="statusbar">
-      <div data-status-words>字数 ${words.toLocaleString('zh-CN')}</div>
-      <div data-status-read>阅读 ${estimateReadMinutes(words)} 分钟</div>
-      <button type="button" class="status-clickable" data-status-cursor title="点击跳转到行 (Ctrl+G)">行 ${state.cursorLine} · 列 ${state.cursorCol}</button>
-      <div data-status-saved>尚未保存</div>
+      <div data-status-words>${isZh() ? `字数 ${words.toLocaleString(localeFmt)}` : `${words.toLocaleString(localeFmt)} words`}</div>
+      <div data-status-read>${isZh() ? `阅读 ${readMins} 分钟` : `${readMins} min read`}</div>
+      <button type="button" class="status-clickable" data-status-cursor title="${tr(`点击跳转到行 (${modKey('Ctrl+G')})`, `Go to Line (${modKey('Ctrl+G')})`)}">${isZh() ? `行 ${state.cursorLine} · 列 ${state.cursorCol}` : `Ln ${state.cursorLine} · Col ${state.cursorCol}`}</button>
+      <div data-status-saved>${tr('尚未保存', 'Not saved')}</div>
       <div data-status-mode></div>
-      <div class="spacer accent" data-status-host>图床 ${hostLabel} ✦</div>
-      <div>${escapeHtml(modKey('Ctrl+K'))} 命令</div>
+      <div class="spacer accent" data-status-host>${isZh() ? `图床 ${hostLabel} ✦` : `Host: ${hostLabel} ✦`}</div>
+      <div>${escapeHtml(modKey('Ctrl+K'))} ${tr('命令', 'Commands')}</div>
       <div>UTF-8</div>
     </div>
   </div>`;
@@ -3045,11 +3168,11 @@ document.addEventListener('click', (event) => {
     const codeText = pre?.querySelector('code')?.textContent ?? '';
     if (codeText) {
       void navigator.clipboard.writeText(codeText).then(() => {
-        copyBtn.textContent = '已复制 ✓';
+        copyBtn.textContent = tr('已复制 ✓', 'Copied ✓');
         copyBtn.classList.add('copied');
         window.setTimeout(() => {
           if (copyBtn.isConnected) {
-            copyBtn.textContent = '复制';
+            copyBtn.textContent = tr('复制', 'Copy');
             copyBtn.classList.remove('copied');
           }
         }, 1400);
@@ -3110,7 +3233,12 @@ document.addEventListener('drop', (event) => {
     void (async () => {
       const text = await mdFile.text();
       openDocumentInTab(normalizeMarkdown(text), undefined, true);
-      showToast(`已在新标签载入「${mdFile.name}」（保存时将提示路径）`, 3200);
+      showToast(
+        isZh()
+          ? `已在新标签载入「${mdFile.name}」（保存时将提示路径）`
+          : `Loaded "${mdFile.name}" in a new tab (Save will prompt for location)`,
+        3200
+      );
     })();
   }
 });
@@ -3203,6 +3331,7 @@ initOverlays({
   applyTheme,
   setThemePreference,
   setAtmosphere,
+  setLanguagePreference,
   applyEditorPreferences,
   cleanupUnusedLocalImages,
   scheduleAutoSnapshot,
@@ -3274,6 +3403,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 
 document.documentElement.dataset.platform = state.platform;
 applyBootCache();
+syncDocumentLang();
 applyTheme();
 scheduleAutoSnapshot();
 // Eagerly preload editor chunks in parallel with native IPC boot so file opens feel instantaneous.
@@ -3324,6 +3454,7 @@ void (async () => {
     const ready = await sendBridgeRequest<{
       isReady?: boolean;
       platform?: string;
+      systemLocale?: string;
       captionInsetPx?: number;
       openPath?: string | null;
       markdown?: string | null;
@@ -3335,6 +3466,10 @@ void (async () => {
     if (ready?.platform === 'windows' || ready?.platform === 'linux' || ready?.platform === 'macos') {
       state.platform = ready.platform as PlatformName;
       document.documentElement.dataset.platform = state.platform;
+    }
+    if (ready?.systemLocale === 'en' || ready?.systemLocale === 'zh') {
+      state.systemLocale = ready.systemLocale as UiLang;
+      setSystemLocale(state.systemLocale);
     }
     state.captionInset =
       typeof ready?.captionInsetPx === 'number' && ready.captionInsetPx > 0 ? ready.captionInsetPx : 0;
@@ -3379,7 +3514,9 @@ void (async () => {
   void focusWindow();
   warmEditorChunks();
   showToast(
-    `${modKey('Ctrl+K')} 命令 · ${modKey('Ctrl+E')} 专注 · ${modKey('Ctrl+T')} 新标签 · ${modKey('Ctrl+F')} 正则查找`,
+    isZh()
+      ? `${modKey('Ctrl+K')} 命令 · ${modKey('Ctrl+E')} 专注 · ${modKey('Ctrl+T')} 新标签 · ${modKey('Ctrl+F')} 正则查找`
+      : `${modKey('Ctrl+K')} Commands · ${modKey('Ctrl+E')} Focus · ${modKey('Ctrl+T')} New Tab · ${modKey('Ctrl+F')} Find`,
     3600
   );
 })();

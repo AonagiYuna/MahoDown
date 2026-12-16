@@ -14,6 +14,7 @@ use crate::ai;
 use crate::export_docx::{self, DocxMedia};
 use crate::export_html;
 use crate::history;
+use crate::i18n::{self, tr};
 use crate::images;
 use crate::settings::{
     load_settings, merge_settings, recovery_path, remember_recent, save_settings, set_secret,
@@ -144,7 +145,9 @@ fn dispatch_sync(
             if let Some(v) = payload.get("aiModel").and_then(|x| x.as_str()) {
                 merged.ai_model = v.trim().to_string();
             }
+            i18n::sync_from_settings(&merged);
             save_settings(&merged)?;
+            update_title(app, state);
             Ok(ai::merge_ai_into_settings_json(
                 settings_to_json(&merged),
                 &merged,
@@ -267,7 +270,7 @@ fn dispatch_sync(
             *state.is_dirty.lock().unwrap() = false;
             update_title(app, state);
             Ok(json!({
-                "markdown": "# 未命名文档\n\n开始书写…\n",
+                "markdown": tr("# 未命名文档\n\n开始书写…\n", "# Untitled\n\nStart writing…\n"),
                 "filePath": null,
                 "isDirty": false
             }))
@@ -399,7 +402,7 @@ fn dispatch_sync(
             Ok(json!({ "markdown": history::load_snapshot(path.as_deref(), id)? }))
         }
         "export:file" => export_file(app, &payload),
-        "print:document" => Ok(json!({ "ok": true, "note": "请使用前端应用内打印" })),
+        "print:document" => Ok(json!({ "ok": true, "note": tr("请使用前端应用内打印", "Please use the in-app print dialog") })),
         other => Err(format!("Unknown command: {other}")),
     }
 }
@@ -472,6 +475,7 @@ fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
     let open = state.launch_file.lock().unwrap().take();
     let mut markdown = state.launch_markdown.lock().unwrap().take();
     let mut settings = load_settings();
+    i18n::sync_from_settings(&settings);
 
     if let Some(ref path) = open {
         if markdown.is_none() {
@@ -498,6 +502,7 @@ fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
     Ok(json!({
         "isReady": true,
         "platform": std::env::consts::OS,
+        "systemLocale": i18n::detect_system_lang(),
         "captionInsetPx": 0,
         "openPath": open,
         "markdown": md_out,
@@ -514,7 +519,7 @@ fn update_title(app: &AppHandle, state: &AppState) {
         .as_ref()
         .and_then(|p| Path::new(p).file_name())
         .and_then(|n| n.to_str())
-        .unwrap_or("未命名.md");
+        .unwrap_or(tr("未命名.md", "Untitled.md"));
     let title = if dirty {
         format!("MahoDown — {name} •")
     } else {
@@ -536,18 +541,19 @@ fn open_file(app: &AppHandle, state: &AppState, explicit: Option<&str>) -> Resul
             .blocking_pick_file()
         {
             Some(FilePath::Path(p)) => p,
-            Some(_) => return Err("不支持的路径类型".into()),
+            Some(_) => return Err(tr("不支持的路径类型", "Unsupported path type").into()),
             None => return Ok(json!({ "cancelled": true })),
         }
     };
-    let raw_bytes = fs::read(&path).map_err(|e| format!("打开失败: {e}"))?;
+    let raw_bytes = fs::read(&path).map_err(|e| format!("{}: {e}", tr("打开失败", "Failed to open")))?;
     let markdown = String::from_utf8(raw_bytes.clone())
-        .map_err(|_| "文件不是有效的 UTF-8 文本".to_string())?;
+        .map_err(|_| tr("文件不是有效的 UTF-8 文本", "File is not valid UTF-8 text").to_string())?;
     let path_str = path.to_string_lossy().to_string();
     record_watched(state, &path_str, &raw_bytes);
     *state.current_file.lock().unwrap() = Some(path_str.clone());
     *state.is_dirty.lock().unwrap() = false;
     let mut settings = load_settings();
+    i18n::sync_from_settings(&settings);
     remember_recent(&mut settings, &path_str);
     let _ = save_settings(&settings);
     update_title(app, state);
@@ -584,7 +590,7 @@ fn save_file(
             .as_ref()
             .and_then(|p| Path::new(p).file_name())
             .and_then(|n| n.to_str())
-            .unwrap_or("未命名.md");
+            .unwrap_or(tr("未命名.md", "Untitled.md"));
         match app
             .dialog()
             .file()
@@ -600,13 +606,14 @@ fn save_file(
                 };
                 path = Some(p.to_string_lossy().to_string());
             }
-            Some(_) => return Err("不支持的路径类型".into()),
+            Some(_) => return Err(tr("不支持的路径类型", "Unsupported path type").into()),
             None => return Ok(json!({ "cancelled": true })),
         }
     }
-    let path_str = path.ok_or("无保存路径")?;
+    let path_str = path.ok_or(tr("无保存路径", "No save path specified"))?;
     let content = ensure_nl(markdown);
-    fs::write(&path_str, content.as_bytes()).map_err(|e| format!("保存失败: {e}"))?;
+    fs::write(&path_str, content.as_bytes())
+        .map_err(|e| format!("{}: {e}", tr("保存失败", "Failed to save")))?;
     record_watched(state, &path_str, content.as_bytes());
     let _ = fs::remove_file(recovery_path());
 
@@ -614,6 +621,7 @@ fn save_file(
     *state.is_dirty.lock().unwrap() = false;
     if !silent {
         let mut settings = load_settings();
+    i18n::sync_from_settings(&settings);
         remember_recent(&mut settings, &path_str);
         let _ = save_settings(&settings);
         let _ = history::save_snapshot(Some(&path_str), &content, "manual-save");
@@ -630,7 +638,7 @@ fn save_file(
 fn pick_folder(app: &AppHandle) -> Result<Value, String> {
     match app.dialog().file().blocking_pick_folder() {
         Some(FilePath::Path(p)) => Ok(json!({ "dirPath": p.to_string_lossy().to_string() })),
-        Some(_) => Err("不支持的目录类型".into()),
+        Some(_) => Err(tr("不支持的目录类型", "Unsupported folder type").into()),
         None => Ok(json!({ "cancelled": true })),
     }
 }
@@ -648,11 +656,14 @@ fn create_file_in_dir(
             .unwrap()
             .as_ref()
             .and_then(|p| Path::new(p).parent().map(|pp| pp.to_path_buf()))
-            .ok_or("请先打开文件夹或保存当前文档")?,
+            .ok_or(tr(
+                "请先打开文件夹或保存当前文档",
+                "Please open a folder or save the current document first",
+            ))?,
     };
     let raw_name = name_opt.unwrap_or("").trim();
     if raw_name.is_empty() || raw_name.contains('/') || raw_name.contains('\\') || raw_name.contains("..") {
-        return Err("无效文件名".into());
+        return Err(tr("无效文件名", "Invalid file name").into());
     }
     let final_name = if raw_name.ends_with(".md") || raw_name.ends_with(".markdown") {
         raw_name.to_string()
@@ -661,14 +672,15 @@ fn create_file_in_dir(
     };
     let full = dir.join(&final_name);
     if full.exists() {
-        return Err("同名文件已存在".into());
+        return Err(tr("同名文件已存在", "A file with this name already exists").into());
     }
     let title = Path::new(&final_name)
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("新文档");
+        .unwrap_or(tr("新文档", "New Document"));
     let content = format!("# {title}\n\n");
-    fs::write(&full, content.as_bytes()).map_err(|e| format!("创建失败: {e}"))?;
+    fs::write(&full, content.as_bytes())
+        .map_err(|e| format!("{}: {e}", tr("创建失败", "Failed to create file")))?;
     let path_str = full.to_string_lossy().to_string();
     record_watched(state, &path_str, content.as_bytes());
     Ok(json!({
@@ -796,7 +808,7 @@ fn export_file(app: &AppHandle, payload: &Value) -> Result<Value, String> {
     let title = payload
         .get("title")
         .and_then(|v| v.as_str())
-        .unwrap_or("导出");
+        .unwrap_or(tr("导出", "export"));
     let dark = payload
         .get("dark")
         .and_then(|v| v.as_bool())
@@ -805,9 +817,9 @@ fn export_file(app: &AppHandle, payload: &Value) -> Result<Value, String> {
     let (filter_name, exts, default_ext) = match format.as_str() {
         "html" => ("HTML", vec!["html"], "html"),
         "word" => ("Word", vec!["docx"], "docx"),
-        "png" => ("PNG 图片", vec!["png"], "png"),
-        "pdf" => ("HTML (打印转 PDF)", vec!["html"], "html"),
-        _ => return Err("不支持的导出格式。".into()),
+        "png" => (tr("PNG 图片", "PNG Image"), vec!["png"], "png"),
+        "pdf" => (tr("HTML (打印转 PDF)", "HTML (Print to PDF)"), vec!["html"], "html"),
+        _ => return Err(tr("不支持的导出格式。", "Unsupported export format.").into()),
     };
 
     let path = match app
@@ -818,7 +830,7 @@ fn export_file(app: &AppHandle, payload: &Value) -> Result<Value, String> {
         .blocking_save_file()
     {
         Some(FilePath::Path(p)) => p,
-        Some(_) => return Err("不支持的路径类型".into()),
+        Some(_) => return Err(tr("不支持的路径类型", "Unsupported path type").into()),
         None => return Ok(json!({ "cancelled": true })),
     };
 
@@ -856,14 +868,15 @@ fn export_file(app: &AppHandle, payload: &Value) -> Result<Value, String> {
             let b64 = payload
                 .get("pngBase64")
                 .and_then(|v| v.as_str())
-                .ok_or("缺少图片数据")?;
+                .ok_or(tr("缺少图片数据", "Missing image data"))?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(b64.trim())
-                .map_err(|_| "PNG 数据解码失败".to_string())?;
+                .map_err(|_| tr("PNG 数据解码失败", "Failed to decode PNG data").to_string())?;
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            fs::write(&path, &bytes).map_err(|e| format!("写入 PNG 失败: {e}"))?;
+            fs::write(&path, &bytes)
+                .map_err(|e| format!("{}: {e}", tr("写入 PNG 失败", "Failed to write PNG")))?;
         }
         "pdf" => {
             if let Some(rendered) = payload.get("renderedHtml").and_then(|v| v.as_str()) {

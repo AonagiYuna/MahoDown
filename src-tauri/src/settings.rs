@@ -66,6 +66,13 @@ pub struct AppSettings {
     pub focus_spotlight: bool,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: i32,
+    /// UI language preference: auto | en | zh
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+fn default_language() -> String {
+    "auto".into()
 }
 
 fn default_atmosphere() -> String {
@@ -152,6 +159,7 @@ impl Default for AppSettings {
             typewriter_mode: false,
             focus_spotlight: false,
             sidebar_width: default_sidebar_width(),
+            language: default_language(),
         }
     }
 }
@@ -240,6 +248,11 @@ pub fn merge_settings(mut current: AppSettings, patch: &Value) -> AppSettings {
         apply_bool(obj, "focusSpotlight", &mut current.focus_spotlight);
         if let Some(v) = obj.get("sidebarWidth").and_then(|x| x.as_i64()) {
             current.sidebar_width = (v as i32).clamp(150, 420);
+        }
+        if let Some(v) = obj.get("language").and_then(|x| x.as_str()) {
+            if matches!(v, "auto" | "en" | "zh") {
+                current.language = v.to_string();
+            }
         }
         if let Some(hosts) = obj.get("imageHostConfigs") {
             if let Ok(map) = serde_json::from_value::<HashMap<String, HashMap<String, String>>>(hosts.clone())

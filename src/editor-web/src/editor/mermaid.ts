@@ -1,3 +1,5 @@
+import { tr } from '../i18n';
+
 type MermaidApi = {
   initialize: (config: Record<string, unknown>) => void;
   render: (id: string, text: string) => Promise<{ svg: string }>;
@@ -397,7 +399,7 @@ function cacheSet(key: string, svg: string): void {
 export function renderMermaidSvg(src: string, dark: boolean): Promise<string> {
   const trimmed = src.trim();
   if (!trimmed) {
-    return Promise.reject(new Error('图表内容为空'));
+    return Promise.reject(new Error(tr('图表内容为空', 'Diagram source is empty')));
   }
   const cacheKey = `${dark ? 'd' : 'l'}\0${trimmed}`;
   const cached = svgCache.get(cacheKey);
@@ -433,17 +435,13 @@ function escapeHtml(s: string): string {
 }
 
 export function formatMermaidErrorHtml(error: unknown, src?: string): string {
-  const rawMsg =
-    error instanceof Error
-      ? error.message
-      : typeof error === 'string'
-        ? error
-        : 'Mermaid 语法解析失败';
-  const summary = rawMsg.split('\n').slice(0, 3).join('\n').trim() || 'Mermaid 语法解析失败';
+  const fallback = tr('Mermaid 语法解析失败', 'Failed to parse Mermaid syntax');
+  const rawMsg = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback;
+  const summary = rawMsg.split('\n').slice(0, 3).join('\n').trim() || fallback;
   const snippet = src
     ? `<pre class="md-mermaid-err-src">${escapeHtml(src.trim().slice(0, 600))}</pre>`
     : '';
-  return `<div class="md-mermaid-err-box"><div class="md-mermaid-err-title">⚠ 图表语法有误</div><div class="md-mermaid-err-msg">${escapeHtml(summary)}</div>${snippet}</div>`;
+  return `<div class="md-mermaid-err-box"><div class="md-mermaid-err-title">⚠ ${tr('图表语法有误', 'Diagram Syntax Error')}</div><div class="md-mermaid-err-msg">${escapeHtml(summary)}</div>${snippet}</div>`;
 }
 
 function sourceOf(el: HTMLElement): string {
@@ -513,7 +511,7 @@ export async function hydrateMermaid(root: ParentNode, dark: boolean, force = fa
       if (!el.isConnected) continue;
       const srcEl = el.querySelector('.md-mermaid-src');
       el.classList.remove('md-mermaid-error');
-      el.innerHTML = `<div class="md-mermaid-canvas">${svg}</div><div class="md-mermaid-toolbar"><button type="button" data-mmd-act="zoom" title="放大查看">放大</button><button type="button" data-mmd-act="copy-svg" title="复制 SVG">SVG</button></div>`;
+      el.innerHTML = `<div class="md-mermaid-canvas">${svg}</div><div class="md-mermaid-toolbar"><button type="button" data-mmd-act="zoom" title="${tr('放大查看', 'Zoom in')}">${tr('放大', 'Zoom')}</button><button type="button" data-mmd-act="copy-svg" title="${tr('复制 SVG', 'Copy SVG')}">SVG</button></div>`;
       if (srcEl) {
         el.appendChild(srcEl);
       }
@@ -625,7 +623,7 @@ async function copySvgToClipboard(svgText: string, feedbackBtn?: HTMLElement | n
     await navigator.clipboard.writeText(svgText);
     if (feedbackBtn) {
       const prev = feedbackBtn.textContent;
-      feedbackBtn.textContent = '已复制';
+      feedbackBtn.textContent = tr('已复制', 'Copied');
       window.setTimeout(() => {
         if (feedbackBtn.isConnected) feedbackBtn.textContent = prev;
       }, 1400);
@@ -655,7 +653,7 @@ async function exportSvgAsPng(svgText: string, w: number, h: number): Promise<vo
     img.crossOrigin = 'anonymous';
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error('SVG 转 PNG 失败'));
+      img.onerror = () => reject(new Error(tr('SVG 转 PNG 失败', 'Failed to convert SVG to PNG')));
       img.src = url;
     });
     ctx.drawImage(img, pad * scale, pad * scale, w * scale, h * scale);
@@ -741,14 +739,14 @@ export function openImageLightbox(img: HTMLImageElement): void {
   const caption = img.alt ? ` · ${escapeHtml(img.alt)}` : '';
   lightbox.innerHTML = `
     <div class="mermaid-lightbox-bar">
-      <span class="mmd-lb-hint">滚轮缩放 · 拖拽平移 · ${w}×${h}${caption} · Esc 关闭</span>
+      <span class="mmd-lb-hint">${tr('滚轮缩放 · 拖拽平移', 'Scroll to zoom · Drag to pan')} · ${w}×${h}${caption} · ${tr('Esc 关闭', 'Esc to close')}</span>
       <span class="mmd-lb-pct" data-mmd-pct>100%</span>
-      <button type="button" data-mmd-zoom="-" title="缩小">−</button>
-      <button type="button" data-mmd-zoom="+" title="放大">+</button>
-      <button type="button" data-mmd-zoom="fit" title="适应窗口">适应</button>
-      <button type="button" data-mmd-zoom="1" title="原始尺寸 100%">1:1</button>
-      <button type="button" data-mmd-download-img title="下载图片">下载</button>
-      <button type="button" data-mmd-close title="关闭 Esc">✕</button>
+      <button type="button" data-mmd-zoom="-" title="${tr('缩小', 'Zoom out')}">−</button>
+      <button type="button" data-mmd-zoom="+" title="${tr('放大', 'Zoom in')}">+</button>
+      <button type="button" data-mmd-zoom="fit" title="${tr('适应窗口', 'Fit to window')}">${tr('适应', 'Fit')}</button>
+      <button type="button" data-mmd-zoom="1" title="${tr('原始尺寸 100%', 'Actual size 100%')}">1:1</button>
+      <button type="button" data-mmd-download-img title="${tr('下载图片', 'Download image')}">${tr('下载', 'Download')}</button>
+      <button type="button" data-mmd-close title="${tr('关闭 Esc', 'Close (Esc)')}">✕</button>
     </div>
     <div class="mermaid-lightbox-stage">
       <div class="mermaid-lightbox-canvas mermaid-lightbox-img-canvas"></div>
@@ -865,15 +863,15 @@ export function openMermaidLightbox(svg: SVGElement): void {
   lightbox.dataset.mermaidLightbox = '1';
   lightbox.innerHTML = `
     <div class="mermaid-lightbox-bar">
-      <span class="mmd-lb-hint">滚轮缩放 · 拖拽平移 · Esc 关闭</span>
+      <span class="mmd-lb-hint">${tr('滚轮缩放 · 拖拽平移 · Esc 关闭', 'Scroll to zoom · Drag to pan · Esc to close')}</span>
       <span class="mmd-lb-pct" data-mmd-pct>100%</span>
-      <button type="button" data-mmd-zoom="-" title="缩小">−</button>
-      <button type="button" data-mmd-zoom="+" title="放大">+</button>
-      <button type="button" data-mmd-zoom="fit" title="适应窗口">适应</button>
-      <button type="button" data-mmd-zoom="1" title="原始尺寸 100%">1:1</button>
-      <button type="button" data-mmd-copy-svg title="复制 SVG 代码">复制 SVG</button>
-      <button type="button" data-mmd-download title="导出图片">导出</button>
-      <button type="button" data-mmd-close title="关闭 Esc">✕</button>
+      <button type="button" data-mmd-zoom="-" title="${tr('缩小', 'Zoom out')}">−</button>
+      <button type="button" data-mmd-zoom="+" title="${tr('放大', 'Zoom in')}">+</button>
+      <button type="button" data-mmd-zoom="fit" title="${tr('适应窗口', 'Fit to window')}">${tr('适应', 'Fit')}</button>
+      <button type="button" data-mmd-zoom="1" title="${tr('原始尺寸 100%', 'Actual size 100%')}">1:1</button>
+      <button type="button" data-mmd-copy-svg title="${tr('复制 SVG 代码', 'Copy SVG markup')}">${tr('复制 SVG', 'Copy SVG')}</button>
+      <button type="button" data-mmd-download title="${tr('导出图片', 'Export PNG')}">${tr('导出', 'Export')}</button>
+      <button type="button" data-mmd-close title="${tr('关闭 Esc', 'Close (Esc)')}">✕</button>
     </div>
     <div class="mermaid-lightbox-stage">
       <div class="mermaid-lightbox-canvas"></div>

@@ -20,6 +20,7 @@ import {
   placeholder
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
+import { tr } from '../i18n';
 import { buildSearchRegex, type SearchOptions } from './search';
 
 export type SourceEditor = {
@@ -207,14 +208,15 @@ function insertLink(view: EditorView): boolean {
   const { from, to } = view.state.selection.main;
   const selected = view.state.doc.sliceString(from, to);
   if (/^https?:\/\//i.test(selected.trim())) {
-    const text = `[链接](${selected.trim()})`;
+    const label = tr('链接', 'link');
+    const text = `[${label}](${selected.trim()})`;
     view.dispatch({
       changes: { from, to, insert: text },
-      selection: { anchor: from + 1, head: from + 3 }
+      selection: { anchor: from + 1, head: from + 1 + label.length }
     });
     return true;
   }
-  const label = selected || '链接文字';
+  const label = selected || tr('链接文字', 'link text');
   const insert = `[${label}](https://)`;
   const urlStart = from + label.length + 3;
   view.dispatch({
@@ -456,7 +458,7 @@ export function mountSourceEditor(
         typewriterComp.of(typewriterEnabled ? typewriterTheme : []),
         spotlightComp.of(spotlight ? spotlightTheme : []),
         cjkSpaceExt,
-        placeholder('开始书写 Markdown…'),
+        placeholder(tr('开始书写 Markdown…', 'Start writing Markdown…')),
         searchField,
         markdownFormattingKeymap,
         keymap.of([...foldKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),

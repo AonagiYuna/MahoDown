@@ -1,5 +1,6 @@
 import { sendBridgeRequest } from '../bridge';
 import { normalizeMarkdown } from '../editor/markdown';
+import { isZh, tr } from '../i18n';
 import { escapeHtml, isLocalAiEndpoint, state } from '../state';
 
 export type AiPanelDeps = {
@@ -134,7 +135,9 @@ export function renderDiffHtml(oldText: string, newText: string): string {
       const run = rows.slice(i, j);
       if (run.length > 4) {
         parts.push(diffRowHtml(run[0]!));
-        parts.push(`<div class="ai-diff-fold">⋯ ${run.length - 2} 行未改动 ⋯</div>`);
+        parts.push(
+          `<div class="ai-diff-fold">⋯ ${isZh() ? `${run.length - 2} 行未改动` : `${run.length - 2} unchanged lines`} ⋯</div>`
+        );
         parts.push(diffRowHtml(run[run.length - 1]!));
       } else {
         run.forEach((r) => parts.push(diffRowHtml(r)));
@@ -145,7 +148,10 @@ export function renderDiffHtml(oldText: string, newText: string): string {
       i += 1;
     }
   }
-  return `<div class="ai-diff-head">改动 <b class="add">+${adds}</b> <b class="del">−${dels}</b> 行</div><div class="ai-diff-body">${parts.join('')}</div>`;
+  const head = isZh()
+    ? `改动 <b class="add">+${adds}</b> <b class="del">−${dels}</b> 行`
+    : `Diff <b class="add">+${adds}</b> <b class="del">−${dels}</b> lines`;
+  return `<div class="ai-diff-head">${head}</div><div class="ai-diff-body">${parts.join('')}</div>`;
 }
 
 function scrollAiToBottom(): void {
@@ -159,8 +165,10 @@ function updateStreamingBubbleInPlace(): void {
   const bubble = document.querySelector<HTMLElement>('[data-ai-streaming]');
   if (!bubble) return;
   const text = state.aiStreamText.trim();
-  const suffix = state.aiStreamReceivingDoc ? '\n\n✦ 正在生成文档修改内容…' : '';
-  bubble.innerHTML = escapeHtml((text || 'AI 思考中…') + suffix).replace(/\n/g, '<br>');
+  const suffix = state.aiStreamReceivingDoc
+    ? `\n\n✦ ${tr('正在生成文档修改内容…', 'Generating document edits…')}`
+    : '';
+  bubble.innerHTML = escapeHtml((text || tr('AI 思考中…', 'Thinking…')) + suffix).replace(/\n/g, '<br>');
   bubble.classList.toggle('ai-typing', !text);
   const scroller = document.querySelector<HTMLElement>('[data-ai-scroll]');
   if (scroller) scroller.scrollTop = scroller.scrollHeight;
@@ -192,25 +200,29 @@ export function renderAiPanelSlot(): void {
 
   const busy = state.aiChatBusy
     ? `<div class="ai-msg assistant ${state.aiStreamText ? '' : 'ai-typing'}" data-ai-streaming>${escapeHtml(
-        state.aiStreamText || 'AI 思考中…'
+        state.aiStreamText || tr('AI 思考中…', 'Thinking…')
       ).replace(/\n/g, '<br>')}</div>`
     : '';
 
   const pending =
     state.aiPendingDoc != null
       ? `<div class="ai-review">
-           <div class="ai-review-label">文档改动预览（未写入，需手动接受）</div>
+           <div class="ai-review-label">${tr('文档改动预览（未写入，需手动接受）', 'Proposed Document Edits (not applied yet)')}</div>
            ${renderDiffHtml(currentDoc, state.aiPendingDoc)}
            <div class="ai-review-actions">
-             <button type="button" class="btn-primary" data-ai-accept>✦ 接受改动</button>
-             <button type="button" class="btn-secondary" data-ai-reject>放弃</button>
+             <button type="button" class="btn-primary" data-ai-accept>✦ ${tr('接受改动', 'Accept Changes')}</button>
+             <button type="button" class="btn-secondary" data-ai-reject>${tr('放弃', 'Discard')}</button>
            </div>
          </div>`
       : '';
 
   const empty =
     state.aiChat.length === 0 && !state.aiChatBusy
-      ? `<div class="ai-empty">和 AI 聊聊这篇文档，让它帮你改：<br>· “把第二段润色一下”<br>· “给全文加个结尾总结”<br>· “标题换个更抓人的”<br><br>它<strong>不会直接改文档</strong>：改动用<span class="add">绿</span>/<span class="del">红</span>标出，你点「接受」后才写入。</div>`
+      ? `<div class="ai-empty">${
+          isZh()
+            ? '和 AI 聊聊这篇文档，让它帮你改：<br>· “把第二段润色一下”<br>· “给全文加个结尾总结”<br>· “标题换个更抓人的”<br><br>它<strong>不会直接改文档</strong>：改动用<span class="add">绿</span>/<span class="del">红</span>标出，你点「接受」后才写入。'
+            : 'Chat with AI about this document:<br>· "Polish the second paragraph"<br>· "Add a brief conclusion at the end"<br>· "Suggest a sharper title"<br><br>AI <strong>never modifies your document silently</strong>: edits appear as a <span class="add">green</span>/<span class="del">red</span> diff until you click Accept.'
+        }</div>`
       : '';
 
   const modelVal = escapeHtml(currentChatModel());
@@ -225,22 +237,22 @@ export function renderAiPanelSlot(): void {
   ].filter((v, i, a) => v && a.indexOf(v) === i);
 
   slot.innerHTML = `
-  <aside class="ai-panel" aria-label="AI 助手">
+  <aside class="ai-panel" aria-label="${tr('AI 助手', 'AI Assistant')}">
     <div class="ai-panel-head">
-      <span class="ai-panel-title">✦ AI 助手</span>
-      <input class="ai-model-combo" data-ai-model-input list="ai-model-list" value="${modelVal}" placeholder="模型名" title="本会话模型（可选择或直接输入）" spellcheck="false" />
+      <span class="ai-panel-title">✦ ${tr('AI 助手', 'AI Assistant')}</span>
+      <input class="ai-model-combo" data-ai-model-input list="ai-model-list" value="${modelVal}" placeholder="${tr('模型名', 'Model')}" title="${tr('本会话模型（可选择或直接输入）', 'Session model (pick or type any model name)')}" spellcheck="false" />
       <datalist id="ai-model-list">
         ${presetModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
       </datalist>
-      <button type="button" class="ai-panel-clear" data-ai-clear title="清空对话" ${state.aiChat.length || state.aiPendingDoc ? '' : 'disabled'}>清空</button>
-      <button type="button" class="ai-panel-close" data-ai-close title="关闭">×</button>
+      <button type="button" class="ai-panel-clear" data-ai-clear title="${tr('清空对话', 'Clear chat')}" ${state.aiChat.length || state.aiPendingDoc ? '' : 'disabled'}>${tr('清空', 'Clear')}</button>
+      <button type="button" class="ai-panel-close" data-ai-close title="${tr('关闭', 'Close')}">×</button>
     </div>
     <div class="ai-panel-body" data-ai-scroll>
       ${empty}${msgs}${busy}${pending}
     </div>
     <div class="ai-panel-input">
-      <textarea data-ai-input rows="2" placeholder="让 AI 帮你改文档 · Enter 发送 / Shift+Enter 换行">${escapeHtml(state.aiChatInput)}</textarea>
-      <button type="button" class="btn-primary ai-send" data-ai-send ${state.aiChatBusy ? 'disabled' : ''}>发送</button>
+      <textarea data-ai-input rows="2" placeholder="${tr('让 AI 帮你改文档 · Enter 发送 / Shift+Enter 换行', 'Ask AI to edit or discuss · Enter to send / Shift+Enter for newline')}">${escapeHtml(state.aiChatInput)}</textarea>
+      <button type="button" class="btn-primary ai-send" data-ai-send ${state.aiChatBusy ? 'disabled' : ''}>${tr('发送', 'Send')}</button>
     </div>
   </aside>`;
 
@@ -285,7 +297,7 @@ function bindAiPanelEvents(slot: HTMLElement): void {
 
 export function openAiPanel(): void {
   if (state.view !== 'editor') {
-    depsRef?.showToast('请先打开文档');
+    depsRef?.showToast(tr('请先打开文档', 'Please open a document first'));
     return;
   }
   state.aiPanelOpen = true;
@@ -314,7 +326,12 @@ export async function sendAiChat(): Promise<void> {
 
   if (!hasUsableAiCredentials()) {
     depsRef.openAiSettings();
-    depsRef.showToast('请先在设置 → AI 配置 API Key（Ollama 本地服务无需 Key）');
+    depsRef.showToast(
+      tr(
+        '请先在设置 → AI 配置 API Key（Ollama 本地服务无需 Key）',
+        'Please configure your API Key in Settings → AI (Ollama requires no key)'
+      )
+    );
     return;
   }
 
@@ -344,7 +361,7 @@ export async function sendAiChat(): Promise<void> {
       truncated?: boolean;
     }>('ai:chatStream', payload);
 
-    const reply = (res.reply ?? '').trim() || '（已处理）';
+    const reply = (res.reply ?? '').trim() || tr('（已处理）', '(Done)');
     state.aiChat.push({ role: 'assistant', content: reply });
     const doc = res.document;
     if (doc != null && !res.truncated) {
@@ -355,7 +372,7 @@ export async function sendAiChat(): Promise<void> {
   } catch (error) {
     state.aiChat.push({
       role: 'assistant',
-      content: '⚠ ' + (error instanceof Error ? error.message : 'AI 请求失败')
+      content: '⚠ ' + (error instanceof Error ? error.message : tr('AI 请求失败', 'AI request failed'))
     });
   } finally {
     activeStreamRequestId = '';
@@ -371,7 +388,7 @@ export async function sendAiChat(): Promise<void> {
 export async function runAiAction(action: 'polish' | 'continue' | 'translate'): Promise<void> {
   if (!depsRef) return;
   if (state.view !== 'editor') {
-    depsRef.showToast('请先打开文档');
+    depsRef.showToast(tr('请先打开文档', 'Please open a document first'));
     return;
   }
   if (state.aiBusy || state.aiChatBusy) {
@@ -379,7 +396,12 @@ export async function runAiAction(action: 'polish' | 'continue' | 'translate'): 
   }
   if (!hasUsableAiCredentials()) {
     depsRef.openAiSettings();
-    depsRef.showToast('请先配置 AI API Key（DeepSeek 等，Ollama 无需 Key）');
+    depsRef.showToast(
+      tr(
+        '请先配置 AI API Key（DeepSeek 等，Ollama 无需 Key）',
+        'Please configure an AI API Key in Settings → AI (Ollama requires no key)'
+      )
+    );
     return;
   }
 
@@ -389,7 +411,11 @@ export async function runAiAction(action: 'polish' | 'continue' | 'translate'): 
   const fullAtStart = depsRef.getCurrentMarkdown();
 
   if ((action === 'polish' || action === 'translate') && !selected) {
-    depsRef.showToast(action === 'polish' ? '请先选中要润色的文字' : '请先选中要翻译的文字');
+    depsRef.showToast(
+      action === 'polish'
+        ? tr('请先选中要润色的文字', 'Please select text to polish first')
+        : tr('请先选中要翻译的文字', 'Please select text to translate first')
+    );
     return;
   }
 
@@ -398,13 +424,17 @@ export async function runAiAction(action: 'polish' | 'continue' | 'translate'): 
       ? selected || fullAtStart.slice(Math.max(0, fullAtStart.length - 2500))
       : fullAtStart.slice(Math.max(0, fullAtStart.length - 800));
 
-  const labels = { polish: '润色', continue: '续写', translate: '翻译' } as const;
+  const labels = {
+    polish: tr('润色', 'polishing'),
+    continue: tr('续写', 'continuation'),
+    translate: tr('翻译', 'translation')
+  } as const;
   const userPrompt =
     action === 'continue'
-      ? '请续写下一段'
+      ? tr('请续写下一段', 'Please continue the next paragraph')
       : action === 'polish'
-        ? `请润色选中内容：\n${selected.slice(0, 200)}${selected.length > 200 ? '…' : ''}`
-        : `请翻译选中内容：\n${selected.slice(0, 200)}${selected.length > 200 ? '…' : ''}`;
+        ? `${tr('请润色选中内容：', 'Please polish the selection:')}\n${selected.slice(0, 200)}${selected.length > 200 ? '…' : ''}`
+        : `${tr('请翻译选中内容：', 'Please translate the selection:')}\n${selected.slice(0, 200)}${selected.length > 200 ? '…' : ''}`;
 
   state.aiPanelOpen = true;
   if (!state.aiChatModel) state.aiChatModel = state.aiModel;
@@ -426,7 +456,7 @@ export async function runAiAction(action: 'polish' | 'continue' | 'translate'): 
     });
     const content = (result.content ?? '').trim();
     if (!content) {
-      state.aiChat.push({ role: 'assistant', content: 'AI 未返回内容' });
+      state.aiChat.push({ role: 'assistant', content: tr('AI 未返回内容', 'AI returned no content') });
       return;
     }
 
@@ -454,7 +484,9 @@ export async function runAiAction(action: 'polish' | 'continue' | 'translate'): 
     if (nextDoc && normalizeMarkdown(nextDoc) !== normalizeMarkdown(currentFull)) {
       state.aiChat.push({
         role: 'assistant',
-        content: `已完成${labels[action]}。下方用绿/红标出改动，确认后点「接受改动」。`
+        content: isZh()
+          ? `已完成${labels[action]}。下方用绿/红标出改动，确认后点「接受改动」。`
+          : `Finished ${labels[action]}. Review the green/red diff below and click Accept Changes.`
       });
       state.aiPendingDoc = nextDoc;
     } else if (!nextDoc) {
@@ -462,15 +494,17 @@ export async function runAiAction(action: 'polish' | 'continue' | 'translate'): 
       // show the result directly in chat so the user can copy/apply safely instead of appending blindly.
       state.aiChat.push({
         role: 'assistant',
-        content: `已完成${labels[action]}（因富文本选区含格式标记，无法精确定位原文，结果如下，请直接复制使用）：\n\n${content}`
+        content: isZh()
+          ? `已完成${labels[action]}（因富文本选区含格式标记，无法精确定位原文，结果如下，请直接复制使用）：\n\n${content}`
+          : `Finished ${labels[action]} (selection contained rich formatting that couldn't be matched verbatim in raw source; copy the result below):\n\n${content}`
       });
     } else {
-      state.aiChat.push({ role: 'assistant', content: '（与当前文档无差异）' });
+      state.aiChat.push({ role: 'assistant', content: tr('（与当前文档无差异）', '(No differences from current document)') });
     }
   } catch (error) {
     state.aiChat.push({
       role: 'assistant',
-      content: '⚠ ' + (error instanceof Error ? error.message : 'AI 请求失败')
+      content: '⚠ ' + (error instanceof Error ? error.message : tr('AI 请求失败', 'AI request failed'))
     });
   } finally {
     state.aiBusy = false;
@@ -485,7 +519,7 @@ async function acceptAiEdit(): Promise<void> {
   const doc = state.aiPendingDoc;
   state.aiPendingDoc = null;
   await depsRef.applyContentReplace(doc);
-  depsRef.showToast('✦ 已应用 AI 改动');
+  depsRef.showToast(tr('✦ 已应用 AI 改动', '✦ Applied AI changes'));
   renderAiPanelSlot();
   scrollAiToBottom();
 }

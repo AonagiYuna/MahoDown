@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '目标 Release 标签名（例如 v0.2.0）'
+        description: 'Target Release tag (e.g. v0.2.1)'
         required: true
-        default: 'v0.2.0'
+        default: 'v0.2.1'
         type: string
       include_windows:
-        description: '同时重新构建 Windows 安装包（若已手动上传可取消勾选）'
+        description: 'Also build Windows installers (uncheck if already uploaded)'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -46,6 +46,32 @@ jobs:
             MATRIX='{"include":[{"label":"Linux x64 (AppImage / deb / rpm)","platform":"ubuntu-22.04","args":"","target":""},{"label":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"},{"label":"macOS Intel (x64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","target":"x86_64-apple-darwin"}]}'
           fi
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure draft GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.set-matrix.outputs.tag }}
+        run: |
+          EXISTING_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          if [ -z "$EXISTING_ID" ]; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --draft \
+              --title "MahoDown $TAG" \
+              --notes-file - <<'EOF'
+          ## Downloads
+
+          Download the installer for your platform below:
+          - **Windows (x64)**: `.exe` (NSIS installer) or `.msi`
+          - **Linux (x64)**: `.AppImage`, `.deb`, or `.rpm`
+          - **macOS**: `_aarch64.dmg` (Apple Silicon) or `_x64.dmg` (Intel)
+
+          ## Highlights
+          - **Automatic English / Chinese UI**: Follows system locale (`LC_ALL` / `LC_MESSAGES` / `LANG` / Windows UI language), defaulting to **English** outside Chinese locales, with an instant switcher in **Settings → General → Language**.
+          - **Bilingual Documentation**: English `README.md` + Simplified Chinese `README.zh-CN.md`.
+          - **macOS Note (unsigned)**: If Gatekeeper warns on first launch, run `xattr -cr /Applications/MahoDown.app`.
+          EOF
+          fi
 
   publish-tauri:
     name: Build ${{ matrix.label }}
@@ -97,7 +123,23 @@ jobs:
         with:
           tagName: ${{ needs.prepare.outputs.tag }}
           releaseName: "MahoDown ${{ needs.prepare.outputs.tag }}"
-          releaseBody: "下载对应平台的安装程序。macOS 未签名版本首次运行如遇 Gatekeeper 提示，请执行 `xattr -cr /Applications/MahoDown.app`。"
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  finalize:
+    name: Publish GitHub Release
+    needs: [prepare, publish-tauri]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          REL_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          if [ -z "$REL_ID" ]; then
+            echo "Release for tag $TAG not found" >&2
+            exit 1
+          fi
+          gh api -X PATCH "repos/${{ github.repository }}/releases/$REL_ID" -F draft=false

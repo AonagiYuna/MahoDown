@@ -1,4 +1,5 @@
 import { sendBridgeRequest } from './bridge';
+import { tr } from './i18n';
 
 export type ImageUploadResult = {
   markdownUrl: string;
@@ -14,7 +15,7 @@ export async function uploadImageFile(
   options?: { hostId?: string; documentPath?: string }
 ): Promise<string> {
   if (file.size > MAX_IMAGE_FILE_BYTES) {
-    throw new Error('图片过大，请使用 14MB 以内的图片。');
+    throw new Error(tr('图片过大，请使用 14MB 以内的图片。', 'Image is too large. Please use an image under 14 MB.'));
   }
 
   const sourcePath = await writeBrowserFileToNativeTemp(file);

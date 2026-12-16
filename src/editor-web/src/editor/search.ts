@@ -1,3 +1,5 @@
+import { tr } from '../i18n';
+
 export type SearchHit = {
   line: number;
   col: number;
@@ -53,7 +55,7 @@ export function buildSearchRegex(
   } catch (err) {
     return {
       regex: null,
-      error: err instanceof Error ? err.message : '正则表达式语法错误'
+      error: err instanceof Error ? err.message : tr('正则表达式语法错误', 'Invalid regular expression')
     };
   }
 }
@@ -216,13 +218,13 @@ export function groupSnapshotsByDay<T extends { createdAt: string }>(
   }
   const ordered = [...groups.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1));
   return ordered.map(([key, list]) => ({
-    label: key === today ? '今天' : key === yest ? '昨天' : key,
+    label: key === today ? tr('今天', 'Today') : key === yest ? tr('昨天', 'Yesterday') : key,
     items: list
   }));
 }
 
 function dayKey(d: Date): string {
-  if (Number.isNaN(d.getTime())) return '未知';
+  if (Number.isNaN(d.getTime())) return tr('未知', 'Unknown');
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');

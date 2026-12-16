@@ -8,6 +8,7 @@ import { keymap } from '@codemirror/view';
 import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
 import 'katex/dist/katex.min.css';
+import { tr } from '../i18n';
 
 const mermaidLanguage = LanguageDescription.of({
   name: 'Mermaid',
@@ -66,12 +67,13 @@ export function mountRichEditor(
         extensions: [Prec.highest(keymap.of([indentWithTab]))],
         languages: [mermaidLanguage, ...cmLanguages],
         previewOnlyByDefault: true,
-        previewLabel: '图表预览',
-        previewLoading: '<div class="md-mermaid-loading">图表渲染中…</div>',
-        previewToggleText: (previewOnlyMode) => (previewOnlyMode ? '编辑源码' : '仅看图表'),
-        copyText: '复制',
-        searchPlaceholder: '搜索语言…',
-        noResultText: '无匹配语言',
+        previewLabel: tr('图表预览', 'Diagram Preview'),
+        previewLoading: `<div class="md-mermaid-loading">${tr('图表渲染中…', 'Rendering diagram…')}</div>`,
+        previewToggleText: (previewOnlyMode) =>
+          previewOnlyMode ? tr('编辑源码', 'Edit Source') : tr('仅看图表', 'Preview Only'),
+        copyText: tr('复制', 'Copy'),
+        searchPlaceholder: tr('搜索语言…', 'Search language…'),
+        noResultText: tr('无匹配语言', 'No matching language'),
         renderPreview: (language, content, applyPreview) => {
           const lang = language.trim().toLowerCase();
           if (lang !== 'mermaid' && lang !== 'mmd') {
@@ -79,7 +81,7 @@ export function mountRichEditor(
           }
           const src = content.trim();
           if (!src) {
-            return '<div class="md-mermaid-loading">输入 Mermaid 语法以生成图表（如 flowchart LR）</div>';
+            return `<div class="md-mermaid-loading">${tr('输入 Mermaid 语法以生成图表（如 flowchart LR）', 'Enter Mermaid syntax to render a diagram (e.g. flowchart LR)')}</div>`;
           }
           const mySeq = ++renderSeq;
           const timerKey = String(mySeq);

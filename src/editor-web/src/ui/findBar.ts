@@ -7,7 +7,8 @@ import {
   type SearchHit,
   type SearchOptions
 } from '../editor/search';
-import { escapeHtml, state } from '../state';
+import { isZh, tr } from '../i18n';
+import { escapeHtml, modKey, state } from '../state';
 
 export type FindBarDeps = {
   getSource: () => SourceEditor | undefined;
@@ -116,7 +117,7 @@ export function refreshFindHighlights(reveal: boolean): void {
 
   if (lastRegexError) {
     clearFindHighlights();
-    lastRegexError = check.error ?? '正则语法错误';
+    lastRegexError = check.error ?? tr('正则语法错误', 'Regex syntax error');
     return;
   }
 
@@ -170,7 +171,7 @@ function updateFindBarStats(bar: HTMLElement): void {
   const count = bar.querySelector<HTMLElement>('[data-find-count]');
   if (count) {
     if (lastRegexError) {
-      count.textContent = '正则错误';
+      count.textContent = tr('正则错误', 'Regex err');
       count.title = lastRegexError;
       count.classList.add('error');
     } else {
@@ -207,9 +208,9 @@ function updateFindBarStats(bar: HTMLElement): void {
             )
             .join('') +
           (lastMarkdownHits.length > 120
-            ? `<div class="find-hit-more">仅显示前 120 条（共 ${lastMarkdownHits.length} 条）</div>`
+            ? `<div class="find-hit-more">${isZh() ? `仅显示前 120 条（共 ${lastMarkdownHits.length} 条）` : `Showing first 120 of ${lastMarkdownHits.length} matches`}</div>`
             : '')
-        : '<div class="find-hit-more">无匹配结果</div>';
+        : `<div class="find-hit-more">${tr('无匹配结果', 'No matches found')}</div>`;
     }
   }
 }
@@ -303,21 +304,21 @@ export function ensureFindBar(): HTMLElement | null {
     bar.dataset.findBar = '';
     bar.innerHTML = `
       <div class="find-bar-row">
-        <button type="button" class="find-icon-btn find-toggle" data-find-toggle-replace title="切换替换 Ctrl+H" aria-label="切换替换">›</button>
-        <input data-find-query type="text" placeholder="查找（支持正则与全词）" spellcheck="false" />
+        <button type="button" class="find-icon-btn find-toggle" data-find-toggle-replace title="${tr('切换替换', 'Toggle Replace')} ${escapeHtml(modKey('Ctrl+H'))}" aria-label="${tr('切换替换', 'Toggle Replace')}">›</button>
+        <input data-find-query type="text" placeholder="${tr('查找（支持正则与全词）', 'Find (Regex & Whole Word)')}" spellcheck="false" />
         <span class="find-count" data-find-count></span>
-        <button type="button" class="find-icon-btn" data-find-case title="区分大小写">Aa</button>
-        <button type="button" class="find-icon-btn" data-find-word title="全词匹配">ab</button>
-        <button type="button" class="find-icon-btn" data-find-regex title="正则表达式（替换支持 $1 捕获组）">.*</button>
-        <button type="button" class="find-icon-btn" data-find-list-toggle title="展开匹配结果列表">☰</button>
-        <button type="button" class="find-icon-btn" data-find-prev title="上一个 Shift+F3">↑</button>
-        <button type="button" class="find-icon-btn" data-find-next title="下一个 F3">↓</button>
-        <button type="button" class="find-icon-btn" data-find-close title="关闭 Esc">✕</button>
+        <button type="button" class="find-icon-btn" data-find-case title="${tr('区分大小写', 'Match Case')}">Aa</button>
+        <button type="button" class="find-icon-btn" data-find-word title="${tr('全词匹配', 'Match Whole Word')}">ab</button>
+        <button type="button" class="find-icon-btn" data-find-regex title="${tr('正则表达式（替换支持 $1 捕获组）', 'Regular Expression (supports $1 groups)')}">.*</button>
+        <button type="button" class="find-icon-btn" data-find-list-toggle title="${tr('展开匹配结果列表', 'Toggle Match List')}">☰</button>
+        <button type="button" class="find-icon-btn" data-find-prev title="${tr('上一个 Shift+F3', 'Previous (Shift+F3)')}">↑</button>
+        <button type="button" class="find-icon-btn" data-find-next title="${tr('下一个 F3', 'Next (F3)')}">↓</button>
+        <button type="button" class="find-icon-btn" data-find-close title="${tr('关闭 Esc', 'Close (Esc)')}">✕</button>
       </div>
       <div class="find-bar-row find-replace-row">
-        <input data-find-replace type="text" placeholder="替换为（正则模式支持 $1）" spellcheck="false" />
-        <button type="button" class="find-text-btn" data-find-replace-one title="替换当前 Enter">替换</button>
-        <button type="button" class="find-text-btn" data-find-replace-all title="全部替换 Shift+Enter">全部</button>
+        <input data-find-replace type="text" placeholder="${tr('替换为（正则模式支持 $1）', 'Replace with (supports $1 in regex mode)')}" spellcheck="false" />
+        <button type="button" class="find-text-btn" data-find-replace-one title="${tr('替换当前 Enter', 'Replace current (Enter)')}">${tr('替换', 'Replace')}</button>
+        <button type="button" class="find-text-btn" data-find-replace-all title="${tr('全部替换 Shift+Enter', 'Replace all (Shift+Enter)')}">${tr('全部', 'All')}</button>
       </div>
       <div class="find-drawer" data-find-drawer hidden></div>`;
     host.appendChild(bar);
@@ -428,7 +429,7 @@ export function replaceCurrentHit(): void {
       ? pickRichHit(md, hits)
       : hits[Math.min(state.searchIndex, Math.max(0, hits.length - 1))] ?? hits[0];
   if (!hit) {
-    depsRef.showToast('无匹配');
+    depsRef.showToast(tr('无匹配', 'No matches'));
     return;
   }
   const next = replaceHitInMarkdown(md, hit, state.replaceQuery, state.searchQuery, opts);
@@ -448,7 +449,7 @@ export function replaceAllHits(): void {
   const opts = currentSearchOpts();
   const { next, count } = replaceAllInMarkdown(md, state.searchQuery, state.replaceQuery, opts);
   if (!count) {
-    depsRef.showToast('无匹配');
+    depsRef.showToast(tr('无匹配', 'No matches'));
     return;
   }
   depsRef.setMarkdownAndRefresh(next);
@@ -457,6 +458,6 @@ export function replaceAllHits(): void {
   window.setTimeout(() => {
     if (state.searchOpen) runFind(false);
   }, 120);
-  depsRef.showToast(`已替换 ${count} 处`);
+  depsRef.showToast(isZh() ? `已替换 ${count} 处` : `Replaced ${count} occurrence${count === 1 ? '' : 's'}`);
   document.querySelector<HTMLInputElement>('[data-find-query]')?.focus();
 }

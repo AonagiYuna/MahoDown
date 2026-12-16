@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use tauri::{AppHandle, Emitter};
 
+use crate::i18n::{self, tr};
 use crate::settings::{get_secret, load_settings, AppSettings};
 
 const DOC_START: &str = "<<<MAHODOWN_DOC>>>";
@@ -24,10 +25,14 @@ fn resolve_api_key(base: &str) -> Result<Option<String>, String> {
     if is_local_endpoint(base) {
         return Ok(None);
     }
-    Err("请先在设置 → AI 中填写 API Key".into())
+    Err(tr(
+        "请先在设置 → AI 中填写 API Key",
+        "Please configure your API Key in Settings → AI first",
+    )
+    .into())
 }
 
-/// OpenAI-compatible chat completion (DeepSeek / OpenAI / Ollama / 硅基流动 / Moonshot …).
+/// OpenAI-compatible chat completion (DeepSeek / OpenAI / Ollama / SiliconFlow / Moonshot …).
 pub fn complete(action: &str, text: &str, context: &str) -> Result<String, String> {
     let settings = load_settings();
     let base = settings
@@ -36,7 +41,11 @@ pub fn complete(action: &str, text: &str, context: &str) -> Result<String, Strin
         .trim_end_matches('/')
         .to_string();
     if base.is_empty() {
-        return Err("请先在设置 → AI 中配置 API Base URL".into());
+        return Err(tr(
+            "请先在设置 → AI 中配置 API Base URL",
+            "Please configure API Base URL in Settings → AI first",
+        )
+        .into());
     }
     let model = if settings.ai_model.trim().is_empty() {
         "deepseek-chat".to_string()
@@ -66,15 +75,32 @@ fn build_chat_payload(
     model: &str,
     stream: bool,
 ) -> Value {
-    let system = format!(
-        "你是 MahoDown 的写作助手，嵌入在一个 Markdown 编辑器里。\n\
-         - 正常问答时用简洁中文回复。\n\
-         - 当用户希望你修改文档（润色、改写、增删、翻译、调整结构等）时：先用一两句话说明你改了什么，\
-         然后输出【完整】的修改后 Markdown 文档，并严格用下面两行标记包裹（每个标记独占一行）：\n\
-         {DOC_START}\n（这里放完整文档内容）\n{DOC_END}\n\
-         只有确实修改文档时才输出这个块；纯问答不要输出。必须输出整篇文档（含未改动部分），不要用省略号省略。"
-    );
-    let doc_msg = format!("这是当前文档，全文如下：\n{DOC_START}\n{document}\n{DOC_END}");
+    let (system, doc_msg) = if i18n::is_zh() {
+        (
+            format!(
+                "你是 MahoDown 的写作助手，嵌入在一个 Markdown 编辑器里。\n\
+                 - 正常问答时用简洁中文回复。\n\
+                 - 当用户希望你修改文档（润色、改写、增删、翻译、调整结构等）时：先用一两句话说明你改了什么，\
+                 然后输出【完整】的修改后 Markdown 文档，并严格用下面两行标记包裹（每个标记独占一行）：\n\
+                 {DOC_START}\n（这里放完整文档内容）\n{DOC_END}\n\
+                 只有确实修改文档时才输出这个块；纯问答不要输出。必须输出整篇文档（含未改动部分），不要用省略号省略。"
+            ),
+            format!("这是当前文档，全文如下：\n{DOC_START}\n{document}\n{DOC_END}"),
+        )
+    } else {
+        (
+            format!(
+                "You are MahoDown's writing assistant embedded inside a Markdown editor.\n\
+                 - For general Q&A, reply concisely in the user's language.\n\
+                 - When the user asks you to edit the document (polish, rewrite, add/remove, translate, restructure, etc.): \
+                 first explain what you changed in 1–2 sentences, then output the COMPLETE updated Markdown document \
+                 wrapped strictly between these two delimiter lines (each on its own line):\n\
+                 {DOC_START}\n(full updated document here)\n{DOC_END}\n\
+                 Only output this block when actually editing the document; omit it for Q&A. Always output the entire document without eliding unchanged sections."
+            ),
+            format!("Here is the current document:\n{DOC_START}\n{document}\n{DOC_END}"),
+        )
+    };
 
     let mut msgs = vec![
         json!({ "role": "system", "content": system }),
@@ -101,7 +127,11 @@ fn resolve_base_and_model(model_override: &str) -> Result<(String, String, Optio
         .trim_end_matches('/')
         .to_string();
     if base.is_empty() {
-        return Err("请先在设置 → AI 中配置 API Base URL".into());
+        return Err(tr(
+            "请先在设置 → AI 中配置 API Base URL",
+            "Please configure API Base URL in Settings → AI first",
+        )
+        .into());
     }
     let model = {
         let m = model_override.trim();
@@ -156,7 +186,7 @@ pub fn chat_stream(
     let resp = req
         .json(&body)
         .send()
-        .map_err(|e| format!("AI 请求失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", tr("AI 请求失败", "AI request failed")))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -169,7 +199,7 @@ pub fn chat_stream(
                     .map(|s| s.to_string())
             })
             .unwrap_or_else(|| raw.chars().take(200).collect());
-        return Err(format!("AI 返回 {status}: {hint}"));
+        return Err(format!("{} {status}: {hint}", tr("AI 返回", "AI returned")));
     }
 
     let content_type = resp
@@ -182,8 +212,8 @@ pub fn chat_stream(
     // Some proxies ignore stream:true and return plain application/json.
     if content_type.contains("application/json") {
         let raw = resp.text().map_err(|e| e.to_string())?;
-        let parsed: Value =
-            serde_json::from_str(&raw).map_err(|e| format!("解析 AI 响应失败: {e}"))?;
+        let parsed: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("{}: {e}", tr("解析 AI 响应失败", "Failed to parse AI response")))?;
         let full = parsed
             .pointer("/choices/0/message/content")
             .and_then(|c| c.as_str())
@@ -191,7 +221,7 @@ pub fn chat_stream(
             .trim()
             .to_string();
         if full.is_empty() {
-            return Err("AI 未返回有效内容".into());
+            return Err(tr("AI 未返回有效内容", "AI returned empty content").into());
         }
         let (reply, doc, truncated) = split_doc(&full);
         let _ = app.emit(
@@ -250,7 +280,7 @@ pub fn chat_stream(
     }
 
     if full.trim().is_empty() {
-        return Err("AI 未返回有效内容".into());
+        return Err(tr("AI 未返回有效内容", "AI returned empty content").into());
     }
 
     let (reply, doc, truncated) = split_doc(&full);
@@ -265,7 +295,7 @@ fn stream_preview(full: &str) -> (String, bool) {
     if let Some(start) = full.find(DOC_START) {
         let before = full[..start].trim();
         let label = if before.is_empty() {
-            "正在生成文档改动…".to_string()
+            tr("正在生成文档改动…", "Generating document edits…").to_string()
         } else {
             before.to_string()
         };
@@ -288,16 +318,30 @@ pub fn split_doc(content: &str) -> (String, Option<String>, bool) {
                 .trim_matches(|c: char| c == '\n' || c == '\r')
                 .to_string();
             let reply = if before.is_empty() {
-                "已生成文档改动，请在下方确认。".to_string()
+                tr(
+                    "已生成文档改动，请在下方确认。",
+                    "Document edits generated. Please review and accept below.",
+                )
+                .to_string()
             } else {
                 before
             };
             return (reply, Some(doc), false);
         } else {
             let reply = if before.is_empty() {
-                "⚠ AI 输出达到长度上限被截断，未完整生成文档（已拦截以免破坏原文）。建议分段落让 AI 修改。".to_string()
+                tr(
+                    "⚠ AI 输出达到长度上限被截断，未完整生成文档（已拦截以免破坏原文）。建议分段落让 AI 修改。",
+                    "⚠ AI output was truncated before completing the document (blocked to protect your text). Try editing section by section.",
+                )
+                .to_string()
             } else {
-                format!("{before}\n\n⚠ 文档输出被截断，未生成可应用改动（避免覆盖丢内容），建议分段落修改。")
+                format!(
+                    "{before}\n\n{}",
+                    tr(
+                        "⚠ 文档输出被截断，未生成可应用改动（避免覆盖丢内容），建议分段落修改。",
+                        "⚠ Document output was truncated; edit discarded to prevent data loss. Try editing section by section."
+                    )
+                )
             };
             return (reply, None, true);
         }
@@ -330,7 +374,7 @@ fn post_completion(base: &str, key: Option<&str>, body: &Value) -> Result<String
     let resp = req
         .json(body)
         .send()
-        .map_err(|e| format!("AI 请求失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", tr("AI 请求失败", "AI request failed")))?;
 
     let status = resp.status();
     let raw = resp.text().map_err(|e| e.to_string())?;
@@ -343,31 +387,42 @@ fn post_completion(base: &str, key: Option<&str>, body: &Value) -> Result<String
                     .map(|s| s.to_string())
             })
             .unwrap_or_else(|| raw.chars().take(200).collect());
-        return Err(format!("AI 返回 {status}: {hint}"));
+        return Err(format!("{} {status}: {hint}", tr("AI 返回", "AI returned")));
     }
-    let parsed: Value = serde_json::from_str(&raw).map_err(|e| format!("解析 AI 响应失败: {e}"))?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("{}: {e}", tr("解析 AI 响应失败", "Failed to parse AI response")))?;
     parsed
         .pointer("/choices/0/message/content")
         .and_then(|c| c.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "AI 未返回有效内容".to_string())
+        .ok_or_else(|| tr("AI 未返回有效内容", "AI returned empty content").to_string())
 }
 
 fn build_messages(action: &str, text: &str, context: &str) -> Result<(String, String), String> {
     let text = text.trim();
     let context = context.trim();
+    let zh = i18n::is_zh();
     match action {
         "polish" => {
             if text.is_empty() {
-                return Err("请先选中要润色的文字".into());
+                return Err(tr("请先选中要润色的文字", "Please select text to polish first").into());
             }
-            Ok((
-                "你是中文写作润色助手。保持原意、人称与 Markdown 结构（加粗/列表/标题等），\
-                 让表达更通顺、准确、自然。只输出润色后的正文，不要解释、不加引号、不要前后缀。"
-                    .into(),
-                format!("请润色以下内容：\n\n{text}"),
-            ))
+            if zh {
+                Ok((
+                    "你是写作润色助手。保持原文语言、原意、人称与 Markdown 结构（加粗/列表/标题等），\
+                     让表达更通顺、准确、自然。只输出润色后的正文，不要解释、不加引号、不要前后缀。"
+                        .into(),
+                    format!("请润色以下内容：\n\n{text}"),
+                ))
+            } else {
+                Ok((
+                    "You are a writing editor. Preserve the original language, meaning, voice, and Markdown formatting \
+                     (bold, lists, headings, etc.) while making the prose clearer and more natural. Output ONLY the polished text without commentary or quotes."
+                        .into(),
+                    format!("Please polish the following text:\n\n{text}"),
+                ))
+            }
         }
         "continue" => {
             let ctx = if !context.is_empty() {
@@ -375,7 +430,7 @@ fn build_messages(action: &str, text: &str, context: &str) -> Result<(String, St
             } else if !text.is_empty() {
                 text
             } else {
-                return Err("没有可续写的上下文".into());
+                return Err(tr("没有可续写的上下文", "No context available to continue from").into());
             };
             let ctx = if ctx.chars().count() > 3000 {
                 let s: String = ctx
@@ -390,16 +445,25 @@ fn build_messages(action: &str, text: &str, context: &str) -> Result<(String, St
             } else {
                 ctx.to_string()
             };
-            Ok((
-                "你是中文写作助手。根据给定 Markdown 上下文自然续写下一段，保持语气与格式一致。\
-                 只输出续写部分，不要重复原文，不要解释。"
-                    .into(),
-                format!("上下文：\n\n{ctx}\n\n请续写："),
-            ))
+            if zh {
+                Ok((
+                    "你是写作助手。根据给定 Markdown 上下文保持相同语言、语气与格式自然续写下一段。\
+                     只输出续写部分，不要重复原文，不要解释。"
+                        .into(),
+                    format!("上下文：\n\n{ctx}\n\n请续写："),
+                ))
+            } else {
+                Ok((
+                    "You are a writing assistant. Continue the next paragraph naturally in the same language, tone, and Markdown style as the context. \
+                     Output ONLY the continuation without repeating the original text or adding commentary."
+                        .into(),
+                    format!("Context:\n\n{ctx}\n\nContinue:"),
+                ))
+            }
         }
         "translate" => {
             if text.is_empty() {
-                return Err("请先选中要翻译的文字".into());
+                return Err(tr("请先选中要翻译的文字", "Please select text to translate first").into());
             }
             let mostly_cjk = text
                 .chars()
@@ -407,17 +471,19 @@ fn build_messages(action: &str, text: &str, context: &str) -> Result<(String, St
                 .count()
                 * 2
                 > text.chars().filter(|c| !c.is_whitespace()).count();
-            let direction = if mostly_cjk {
-                "将以下中文翻译成地道英文"
+            if mostly_cjk {
+                Ok((
+                    "You are a translator. Preserve all Markdown formatting. Output ONLY the translation without commentary.".into(),
+                    format!("Translate the following Chinese into natural English:\n\n{text}"),
+                ))
             } else {
-                "将以下英文翻译成通顺中文"
-            };
-            Ok((
-                "你是翻译助手。保持 Markdown 结构。只输出译文，不要解释.".into(),
-                format!("{direction}：\n\n{text}"),
-            ))
+                Ok((
+                    "你是翻译助手。保持 Markdown 结构。只输出译文，不要解释。".into(),
+                    format!("将以下文本翻译成通顺中文：\n\n{text}"),
+                ))
+            }
         }
-        other => Err(format!("未知 AI 动作: {other}")),
+        other => Err(format!("{}: {other}", tr("未知 AI 动作", "Unknown AI action"))),
     }
 }
 
@@ -481,13 +547,13 @@ pub fn presets() -> Vec<HashMap<&'static str, &'static str>> {
         ]),
         HashMap::from([
             ("id", "siliconflow"),
-            ("title", "硅基流动"),
+            ("title", tr("硅基流动", "SiliconFlow")),
             ("baseUrl", "https://api.siliconflow.cn/v1"),
             ("model", "deepseek-ai/DeepSeek-V3"),
         ]),
         HashMap::from([
             ("id", "ollama"),
-            ("title", "Ollama 本地"),
+            ("title", tr("Ollama 本地", "Ollama Local")),
             ("baseUrl", "http://127.0.0.1:11434/v1"),
             ("model", "qwen2.5"),
         ]),
@@ -504,7 +570,7 @@ mod tests {
         let (reply, doc, truncated) = split_doc(content);
         assert!(truncated);
         assert!(doc.is_none());
-        assert!(reply.contains("截断"));
+        assert!(reply.contains("截断") || reply.contains("truncated"));
     }
 
     #[test]

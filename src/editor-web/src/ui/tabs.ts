@@ -1,4 +1,5 @@
-import { escapeHtml, state } from '../state';
+import { tr } from '../i18n';
+import { escapeHtml, modKey, state } from '../state';
 
 export type TabBarDeps = {
   switchTab: (tabId: string) => void;
@@ -36,13 +37,13 @@ export function renderTabBar(): void {
           return `
             <div class="doc-tab ${active ? 'active' : ''}" data-tab-id="${escapeHtml(tab.id)}" title="${escapeHtml(tab.filePath || tab.title)}" role="tab" aria-selected="${active}">
               <span class="doc-tab-name">${escapeHtml(tab.title)}</span>
-              ${tab.isDirty ? '<span class="doc-tab-dot" title="未保存"></span>' : ''}
-              <button type="button" class="doc-tab-close" data-tab-close="${escapeHtml(tab.id)}" title="关闭标签 Ctrl+W">×</button>
+              ${tab.isDirty ? `<span class="doc-tab-dot" title="${tr('未保存', 'Unsaved')}"></span>` : ''}
+              <button type="button" class="doc-tab-close" data-tab-close="${escapeHtml(tab.id)}" title="${tr('关闭标签', 'Close tab')} ${escapeHtml(modKey('Ctrl+W'))}">×</button>
             </div>`;
         })
         .join('')}
     </div>
-    <button type="button" class="tabbar-add" data-tab-add title="新建标签页 Ctrl+T">＋</button>`;
+    <button type="button" class="tabbar-add" data-tab-add title="${tr('新建标签页', 'New tab')} ${escapeHtml(modKey('Ctrl+T'))}">＋</button>`;
 }
 
 export function bindTabBarEvents(bar: HTMLElement): void {

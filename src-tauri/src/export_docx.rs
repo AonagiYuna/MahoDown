@@ -244,12 +244,13 @@ fn extract_standalone_image(line: &str) -> Option<(&str, &str)> {
 }
 
 fn callout_style(kind: &str) -> (&'static str, &'static str, &'static str) {
+    let zh = crate::i18n::is_zh();
     match kind.to_ascii_uppercase().as_str() {
-        "TIP" => ("提示 TIP", "2F8F6B", "EFF8F4"),
-        "IMPORTANT" => ("重要 IMPORTANT", "7C5CDB", "F3F0FB"),
-        "WARNING" => ("警告 WARNING", "C9822B", "FDF6EC"),
-        "CAUTION" => ("注意 CAUTION", "C94A4A", "FDF0F0"),
-        _ => ("备注 NOTE", "3F77C9", "EFF4FC"),
+        "TIP" => (if zh { "提示 TIP" } else { "TIP" }, "2F8F6B", "EFF8F4"),
+        "IMPORTANT" => (if zh { "重要 IMPORTANT" } else { "IMPORTANT" }, "7C5CDB", "F3F0FB"),
+        "WARNING" => (if zh { "警告 WARNING" } else { "WARNING" }, "C9822B", "FDF6EC"),
+        "CAUTION" => (if zh { "注意 CAUTION" } else { "CAUTION" }, "C94A4A", "FDF0F0"),
+        _ => (if zh { "备注 NOTE" } else { "NOTE" }, "3F77C9", "EFF4FC"),
     }
 }
 
@@ -285,7 +286,10 @@ fn render_markdown_body(
             if !pairs.is_empty() {
                 let rows: Vec<Vec<String>> = pairs.into_iter().map(|(k, v)| vec![k, v]).collect();
                 body.push_str(&build_table(
-                    &["属性".into(), "值".into()],
+                    &[
+                        crate::i18n::tr("属性", "Property").into(),
+                        crate::i18n::tr("值", "Value").into(),
+                    ],
                     &rows,
                     &["left", "left"],
                 ));
@@ -330,7 +334,11 @@ fn render_markdown_body(
 
             if lang == "mermaid" || lang == "mmd" {
                 if let Some(media) = mermaid_pngs.get(mermaid_idx) {
-                    body.push_str(&drawing_paragraph(media, "Mermaid 图表", registry));
+                    body.push_str(&drawing_paragraph(
+                        media,
+                        crate::i18n::tr("Mermaid 图表", "Mermaid Diagram"),
+                        registry,
+                    ));
                 } else {
                     for cl in code_lines {
                         body.push_str(&code_paragraph(cl));
@@ -745,9 +753,9 @@ fn parse_inline_runs(input: &str) -> String {
                     let alt = &rest[2..2 + mid];
                     flush_plain(&mut plain, &mut out);
                     let label = if alt.is_empty() {
-                        "[图片]".to_string()
+                        crate::i18n::tr("[图片]", "[Image]").to_string()
                     } else {
-                        format!("[图片: {alt}]")
+                        format!("[{}: {alt}]", crate::i18n::tr("图片", "Image"))
                     };
                     out.push_str(&make_run(&label, false, true, false, false, false, Some("6D6C68"), None));
                     i += 2 + mid + 2 + close + 1;

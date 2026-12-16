@@ -3,6 +3,7 @@ mod bridge;
 mod export_docx;
 mod export_html;
 mod history;
+mod i18n;
 mod images;
 mod settings;
 mod update;
@@ -105,6 +106,7 @@ fn spawn_file_watcher(app: tauri::AppHandle, state: Arc<AppState>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    i18n::sync_from_settings(&settings::load_settings());
     let launch_file = find_markdown_arg(std::env::args());
     let launch_markdown = launch_file
         .as_ref()

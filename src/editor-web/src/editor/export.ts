@@ -2,6 +2,7 @@ import { expandImagesForDisplay, normalizeRelative, readAssetDataUrl } from './a
 import { hydrateMath, preloadHighlight, renderPreviewHtml } from './markdown';
 import { hydrateMermaid, renderMermaidToPng } from './mermaid';
 import { buildStyledDocumentHtml } from './print';
+import { tr } from '../i18n';
 
 export type DocxMediaPayload = {
   base64: string;
@@ -161,9 +162,9 @@ export async function renderDocumentToPngBase64(options: {
     const cloned = host.cloneNode(true) as HTMLElement;
     cloned.querySelectorAll('img').forEach((img) => {
       if (!img.src.startsWith('data:')) {
-        const alt = img.getAttribute('alt') || '外部图片';
+        const alt = img.getAttribute('alt') || tr('外部图片', 'External image');
         const span = document.createElement('div');
-        span.textContent = `[图片: ${alt}]`;
+        span.textContent = `[${tr('图片', 'Image')}: ${alt}]`;
         span.style.cssText = 'opacity:0.6;font-size:12px;margin:8px 0;';
         img.replaceWith(span);
       }
@@ -208,7 +209,7 @@ export async function renderDocumentToPngBase64(options: {
     canvas.height = height * scale;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      throw new Error('无法初始化画布');
+      throw new Error(tr('无法初始化画布', 'Failed to initialize canvas'));
     }
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -217,7 +218,7 @@ export async function renderDocumentToPngBase64(options: {
     const img = new Image();
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error('PNG 渲染失败'));
+      img.onerror = () => reject(new Error(tr('PNG 渲染失败', 'PNG rendering failed')));
       img.src = svgUrl;
     });
     ctx.scale(scale, scale);

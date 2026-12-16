@@ -90,7 +90,8 @@ pub fn list_snapshots(target_file_path: Option<&str>) -> Result<Vec<SnapshotInfo
 
 pub fn load_snapshot(target_file_path: Option<&str>, snapshot_id: &str) -> Result<String, String> {
     let path = doc_folder(target_file_path).join(snapshot_id).join("content.md");
-    fs::read_to_string(path).map_err(|_| "快照不存在".into())
+    fs::read_to_string(path)
+        .map_err(|_| crate::i18n::tr("快照不存在", "Snapshot not found").into())
 }
 
 fn trim_old(folder: &Path, keep: usize) -> Result<(), String> {

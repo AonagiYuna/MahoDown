@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::collections::HashSet;
 
+use crate::i18n::tr;
 use crate::settings::{resolve_host_config, AppSettings};
 
 static ISSUED_TEMP: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
@@ -62,7 +63,7 @@ pub fn upload_image(
         "picgo" => upload_picgo(settings, &path),
         "custom" => upload_custom(settings, &path, original_file_name, content_type),
         "s3" => upload_s3(settings, &path, original_file_name, content_type),
-        other => Err(format!("未知图床: {other}")),
+        other => Err(format!("{}: {other}", tr("未知图床", "Unknown image host"))),
     };
     let _ = fs::remove_file(&path);
     result
@@ -73,10 +74,13 @@ fn upload_local(
     original_file_name: &str,
     document_path: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    let doc = document_path.ok_or("请先保存 Markdown 文件，再上传图片。")?;
+    let doc = document_path.ok_or(tr(
+        "请先保存 Markdown 文件，再上传图片。",
+        "Please save the Markdown file before uploading local images.",
+    ))?;
     let doc_dir = Path::new(doc)
         .parent()
-        .ok_or("无法解析文档目录")?;
+        .ok_or(tr("无法解析文档目录", "Unable to resolve document folder"))?;
     let img_dir = doc_dir.join("img");
     fs::create_dir_all(&img_dir).map_err(|e| e.to_string())?;
     let bytes = fs::read(source).map_err(|e| e.to_string())?;
@@ -104,7 +108,7 @@ fn upload_github(
     content_type: &str,
 ) -> Result<serde_json::Value, String> {
     let cfg = resolve_host_config(settings, "github");
-    let token = cfg.get("token").ok_or("请配置 GitHub Token")?;
+    let token = cfg.get("token").ok_or(tr("请配置 GitHub Token", "Please configure GitHub Token"))?;
     // Accept either owner+repo or single "owner/repo" field from UI.
     let (owner, repo) = parse_owner_repo(&cfg)?;
     let branch = cfg.get("branch").map(|s| s.as_str()).unwrap_or("main");
@@ -175,7 +179,7 @@ fn upload_github(
         .send()
         .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("GitHub 上传失败: {}", resp.status()));
+        return Err(format!("{}: {}", tr("GitHub 上传失败", "GitHub upload failed"), resp.status()));
     }
     Ok(serde_json::json!({
         "objectPath": object_path,
@@ -187,7 +191,7 @@ fn upload_github(
 
 fn upload_smms(settings: &AppSettings, source: &Path, original_file_name: &str) -> Result<serde_json::Value, String> {
     let cfg = resolve_host_config(settings, "smms");
-    let token = cfg.get("token").ok_or("请配置 SM.MS Token")?;
+    let token = cfg.get("token").ok_or(tr("请配置 SM.MS Token", "Please configure SM.MS Token"))?;
     let bytes = fs::read(source).map_err(|e| e.to_string())?;
     let client = reqwest::blocking::Client::new();
     let part = reqwest::blocking::multipart::Part::bytes(bytes.clone())
@@ -207,14 +211,14 @@ fn upload_smms(settings: &AppSettings, source: &Path, original_file_name: &str) 
         let msg = json
             .get("message")
             .and_then(|m| m.as_str())
-            .unwrap_or("SM.MS 上传失败");
+            .unwrap_or(tr("SM.MS 上传失败", "SM.MS upload failed"));
         return Err(msg.into());
     }
     let url = json
         .pointer("/data/url")
         .and_then(|u| u.as_str())
         .or_else(|| json.pointer("/images").and_then(|u| u.as_str()))
-        .ok_or("SM.MS 未返回 URL")?;
+        .ok_or(tr("SM.MS 未返回 URL", "SM.MS did not return a URL"))?;
     Ok(serde_json::json!({
         "objectPath": url,
         "markdownUrl": url,
@@ -248,12 +252,12 @@ fn upload_picgo(settings: &AppSettings, source: &Path) -> Result<serde_json::Val
         .post(&endpoint)
         .json(&body)
         .send()
-        .map_err(|e| format!("PicGo 连接失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", tr("PicGo 连接失败", "PicGo connection failed")))?;
     let json: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
     let url = json
         .pointer("/result/0")
         .and_then(|u| u.as_str())
-        .ok_or("PicGo 未返回 URL")?;
+        .ok_or(tr("PicGo 未返回 URL", "PicGo did not return a URL"))?;
     Ok(serde_json::json!({
         "objectPath": url,
         "markdownUrl": url,
@@ -269,7 +273,7 @@ fn upload_custom(
     content_type: &str,
 ) -> Result<serde_json::Value, String> {
     let cfg = resolve_host_config(settings, "custom");
-    let url = cfg.get("url").ok_or("请配置自定义上传 URL")?;
+    let url = cfg.get("url").ok_or(tr("请配置自定义上传 URL", "Please configure custom upload URL"))?;
     let mode = cfg
         .get("mode")
         .map(|s| s.trim().to_ascii_lowercase())
@@ -312,11 +316,16 @@ fn upload_custom(
     }
     let resp = req.send().map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("自定义 API 返回 HTTP {}", resp.status()));
+        return Err(format!("{} HTTP {}", tr("自定义 API 返回", "Custom API returned"), resp.status()));
     }
     let body: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-    let markdown_url = extract_json_path(&body, json_path)
-        .ok_or_else(|| format!("自定义 API 未在路径 {json_path} 找到 URL"))?;
+    let markdown_url = extract_json_path(&body, json_path).ok_or_else(|| {
+        if crate::i18n::is_zh() {
+            format!("自定义 API 未在路径 {json_path} 找到 URL")
+        } else {
+            format!("Custom API did not return a URL at JSON path '{json_path}'")
+        }
+    })?;
     Ok(serde_json::json!({
         "objectPath": markdown_url,
         "markdownUrl": markdown_url,
@@ -346,8 +355,14 @@ fn parse_owner_repo(cfg: &std::collections::HashMap<String, String>) -> Result<(
             }
         }
     }
-    let owner = cfg.get("owner").cloned().ok_or("请配置 GitHub 仓库 owner/repo")?;
-    let repo = cfg.get("repo").cloned().ok_or("请配置 GitHub 仓库 owner/repo")?;
+    let owner = cfg
+        .get("owner")
+        .cloned()
+        .ok_or(tr("请配置 GitHub 仓库 owner/repo", "Please configure GitHub repository owner/repo"))?;
+    let repo = cfg
+        .get("repo")
+        .cloned()
+        .ok_or(tr("请配置 GitHub 仓库 owner/repo", "Please configure GitHub repository owner/repo"))?;
     Ok((owner, repo))
 }
 
@@ -373,11 +388,11 @@ fn upload_s3(
         .get("endpoint")
         .map(|s| s.trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
-        .ok_or("请配置 Endpoint")?;
-    let bucket = cfg.get("bucket").ok_or("请配置 Bucket")?;
+        .ok_or(tr("请配置 Endpoint", "Please configure Endpoint"))?;
+    let bucket = cfg.get("bucket").ok_or(tr("请配置 Bucket", "Please configure Bucket"))?;
     let region = cfg.get("region").map(|s| s.as_str()).unwrap_or("us-east-1");
-    let access = cfg.get("accessKey").ok_or("请配置 AccessKey")?;
-    let secret = cfg.get("secretKey").ok_or("请配置 SecretKey")?;
+    let access = cfg.get("accessKey").ok_or(tr("请配置 AccessKey", "Please configure AccessKey"))?;
+    let secret = cfg.get("secretKey").ok_or(tr("请配置 SecretKey", "Please configure SecretKey"))?;
     let prefix = cfg.get("prefix").map(|s| s.as_str()).unwrap_or("img");
     let bytes = fs::read(source).map_err(|e| e.to_string())?;
     let hash = &hex::encode(Sha256::digest(&bytes))[..12];
@@ -404,7 +419,7 @@ fn upload_s3(
             (host, format!("{endpoint}/{bucket}/{key}"))
         }
     } else {
-        return Err("Endpoint 需包含 https://".into());
+        return Err(tr("Endpoint 需包含 https://", "Endpoint must include https://").into());
     };
 
     let payload_hash = hex::encode(Sha256::digest(&bytes));
@@ -442,11 +457,11 @@ fn upload_s3(
         .header("Content-Type", content_type)
         .body(bytes.clone())
         .send()
-        .map_err(|e| format!("S3 上传失败: {e}"))?;
+        .map_err(|e| format!("{}: {e}", tr("S3 上传失败", "S3 upload failed")))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().unwrap_or_default();
-        return Err(format!("S3 上传失败 {status}: {body}"));
+        return Err(format!("{} {status}: {body}", tr("S3 上传失败", "S3 upload failed")));
     }
 
     let public = cfg
@@ -481,10 +496,10 @@ fn aws_signing_key(secret: &str, date: &str, region: &str, service: &str) -> Vec
 
 pub fn test_connection(settings: &AppSettings, host_id: &str) -> Result<(bool, String), String> {
     match host_id {
-        "local" => Ok((true, "本地图床可用".into())),
+        "local" => Ok((true, tr("本地图床可用", "Local image storage is ready").into())),
         "github" => {
             let cfg = resolve_host_config(settings, "github");
-            let token = cfg.get("token").ok_or("缺少 Token")?;
+            let token = cfg.get("token").ok_or(tr("缺少 Token", "Missing Token"))?;
             let client = reqwest::blocking::Client::new();
             let resp = client
                 .get("https://api.github.com/user")
@@ -493,14 +508,14 @@ pub fn test_connection(settings: &AppSettings, host_id: &str) -> Result<(bool, S
                 .send()
                 .map_err(|e| e.to_string())?;
             if resp.status().is_success() {
-                Ok((true, "GitHub 连接成功".into()))
+                Ok((true, tr("GitHub 连接成功", "Connected to GitHub").into()))
             } else {
-                Ok((false, format!("GitHub 返回 {}", resp.status())))
+                Ok((false, format!("{} {}", tr("GitHub 返回", "GitHub returned"), resp.status())))
             }
         }
         "smms" => {
             let cfg = resolve_host_config(settings, "smms");
-            let token = cfg.get("token").ok_or("缺少 Token")?;
+            let token = cfg.get("token").ok_or(tr("缺少 Token", "Missing Token"))?;
             let client = reqwest::blocking::Client::new();
             let resp = client
                 .get("https://sm.ms/api/v2/profile")
@@ -508,9 +523,9 @@ pub fn test_connection(settings: &AppSettings, host_id: &str) -> Result<(bool, S
                 .send()
                 .map_err(|e| e.to_string())?;
             if resp.status().is_success() {
-                Ok((true, "SM.MS 连接成功".into()))
+                Ok((true, tr("SM.MS 连接成功", "Connected to SM.MS").into()))
             } else {
-                Ok((false, format!("SM.MS 返回 {}", resp.status())))
+                Ok((false, format!("{} {}", tr("SM.MS 返回", "SM.MS returned"), resp.status())))
             }
         }
         "picgo" => {
@@ -521,16 +536,16 @@ pub fn test_connection(settings: &AppSettings, host_id: &str) -> Result<(bool, S
                 .unwrap_or("http://127.0.0.1:36677/upload");
             let client = reqwest::blocking::Client::new();
             match client.get(endpoint.replace("/upload", "/")).send() {
-                Ok(_) => Ok((true, "PicGo 端点可达".into())),
-                Err(e) => Ok((false, format!("PicGo 不可达: {e}"))),
+                Ok(_) => Ok((true, tr("PicGo 端点可达", "PicGo endpoint is reachable").into())),
+                Err(e) => Ok((false, format!("{}: {e}", tr("PicGo 不可达", "PicGo unreachable")))),
             }
         }
         "custom" => {
             let cfg = resolve_host_config(settings, "custom");
             if cfg.get("url").map(|s| !s.is_empty()).unwrap_or(false) {
-                Ok((true, "配置已填写".into()))
+                Ok((true, tr("配置已填写", "Configuration filled").into()))
             } else {
-                Ok((false, "请填写 URL".into()))
+                Ok((false, tr("请填写 URL", "Please enter a URL").into()))
             }
         }
         "s3" => {
@@ -540,12 +555,18 @@ pub fn test_connection(settings: &AppSettings, host_id: &str) -> Result<(bool, S
                 && cfg.get("accessKey").map(|s| !s.is_empty()).unwrap_or(false)
                 && cfg.get("secretKey").map(|s| !s.is_empty()).unwrap_or(false);
             if ok {
-                Ok((true, "S3 配置已填写（上传时校验）".into()))
+                Ok((
+                    true,
+                    tr("S3 配置已填写（上传时校验）", "S3 config complete (verified on upload)").into(),
+                ))
             } else {
-                Ok((false, "请填写 Endpoint / Bucket / 密钥".into()))
+                Ok((
+                    false,
+                    tr("请填写 Endpoint / Bucket / 密钥", "Please fill Endpoint, Bucket, and keys").into(),
+                ))
             }
         }
-        _ => Ok((false, "未知图床".into())),
+        _ => Ok((false, tr("未知图床", "Unknown image host").into())),
     }
 }
 
@@ -580,32 +601,32 @@ fn is_allowed_image_ext(path: &Path) -> bool {
 }
 
 pub fn read_asset(document_path: Option<&str>, relative_path: &str) -> Result<serde_json::Value, String> {
-    let doc = document_path.ok_or("请先打开或保存文档")?;
-    let base = Path::new(doc).parent().ok_or("无效文档路径")?;
+    let doc = document_path.ok_or(tr("请先打开或保存文档", "Please open or save a document first"))?;
+    let base = Path::new(doc).parent().ok_or(tr("无效文档路径", "Invalid document path"))?;
     let decoded = percent_decode_basic(relative_path.trim());
     let rel = decoded.trim_start_matches("./").replace('\\', "/");
 
     // Reject absolute paths or excessive upward traversal (allow up to 4 parent dirs like ../../assets/a.png).
     if rel.starts_with('/') || rel.contains(':') {
-        return Err("非法路径".into());
+        return Err(tr("非法路径", "Invalid path").into());
     }
     let parent_hops = rel.split('/').filter(|s| *s == "..").count();
     if parent_hops > 4 {
-        return Err("路径层级超出允许范围".into());
+        return Err(tr("路径层级超出允许范围", "Path traversal depth exceeds allowed limit").into());
     }
 
     let full = base.join(&rel);
     let full = full
         .canonicalize()
-        .map_err(|_| "读取图片失败。".to_string())?;
+        .map_err(|_| tr("读取图片失败。", "Failed to read image.").to_string())?;
     let base_c = base.canonicalize().map_err(|e| e.to_string())?;
 
     // If navigating outside doc directory via `..`, strictly require a recognized image extension.
     if !full.starts_with(&base_c) && !is_allowed_image_ext(&full) {
-        return Err("仅允许读取常见图片格式".into());
+        return Err(tr("仅允许读取常见图片格式", "Only common image formats are allowed").into());
     }
 
-    let bytes = fs::read(&full).map_err(|_| "读取图片失败。".to_string())?;
+    let bytes = fs::read(&full).map_err(|_| tr("读取图片失败。", "Failed to read image.").to_string())?;
     let mime = mime_guess::from_path(&full)
         .first_or_octet_stream()
         .essence_str()
@@ -623,8 +644,8 @@ pub fn cleanup_unused_local_images(
     referenced_rel_paths: &[String],
     dry_run: bool,
 ) -> Result<serde_json::Value, String> {
-    let doc = document_path.ok_or("请先保存文档")?;
-    let doc_dir = Path::new(doc).parent().ok_or("无效文档路径")?;
+    let doc = document_path.ok_or(tr("请先保存文档", "Please save the document first"))?;
+    let doc_dir = Path::new(doc).parent().ok_or(tr("无效文档路径", "Invalid document path"))?;
     let img_dir = doc_dir.join("img");
     if !img_dir.is_dir() {
         return Ok(serde_json::json!({ "unused": [], "removed": 0, "freedBytes": 0 }));
