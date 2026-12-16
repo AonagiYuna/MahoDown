@@ -1,5 +1,6 @@
 mod ai;
 mod bridge;
+mod export_docx;
 mod export_html;
 mod history;
 mod images;
@@ -8,15 +9,23 @@ mod update;
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
-use bridge::{bridge_dispatch, AppState};
-use tauri::Manager;
+use bridge::{bridge_dispatch, hash_bytes, AppState};
+use serde_json::json;
+use tauri::{Emitter, Manager, WindowEvent};
 
-fn find_launch_file() -> Option<String> {
-    std::env::args().skip(1).find(|a| {
-        let p = Path::new(a);
-        p.is_file()
+fn find_markdown_arg<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).find_map(|a| {
+        let s = a.as_ref();
+        let p = Path::new(s);
+        if p.is_file()
             && matches!(
                 p.extension()
                     .and_then(|e| e.to_str())
@@ -24,14 +33,77 @@ fn find_launch_file() -> Option<String> {
                     .as_deref(),
                 Some("md") | Some("markdown") | Some("txt")
             )
+        {
+            Some(s.to_string())
+        } else {
+            None
+        }
     })
+}
+
+fn spawn_file_watcher(app: tauri::AppHandle, state: Arc<AppState>) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(750));
+            let snapshot: Vec<(String, bridge::WatchedMeta)> = {
+                let guard = state.watched_files.lock().unwrap();
+                guard
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            };
+
+            for (path, prev) in snapshot {
+                let meta = match fs::metadata(&path) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let mtime = meta.modified().ok();
+                let len = meta.len();
+                // Fast skip when mtime & size are unchanged
+                if mtime == prev.mtime && len == prev.len {
+                    continue;
+                }
+                let Ok(bytes) = fs::read(&path) else {
+                    continue;
+                };
+                let hash = hash_bytes(&bytes);
+                let mut guard = state.watched_files.lock().unwrap();
+                if let Some(entry) = guard.get_mut(&path) {
+                    entry.mtime = mtime;
+                    entry.len = len;
+                    if entry.hash == hash {
+                        continue;
+                    }
+                    entry.hash = hash;
+                } else {
+                    continue;
+                }
+                drop(guard);
+
+                if let Ok(text) = String::from_utf8(bytes) {
+                    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                    let content = if normalized.ends_with('\n') {
+                        normalized
+                    } else {
+                        format!("{normalized}\n")
+                    };
+                    let _ = app.emit(
+                        "file:externalChanged",
+                        json!({
+                            "filePath": path,
+                            "markdown": content
+                        }),
+                    );
+                }
+            }
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Pre-read association target before the event loop so the first IPC can
-    // return document bytes without a second disk round-trip.
-    let launch_file = find_launch_file();
+    let launch_file = find_markdown_arg(std::env::args());
     let launch_markdown = launch_file
         .as_ref()
         .and_then(|p| fs::read_to_string(p).ok());
@@ -43,15 +115,42 @@ pub fn run() {
         *state.launch_markdown.lock().unwrap() = launch_markdown;
     }
 
+    let state_for_close = Arc::clone(&state);
+    let state_for_watch = Arc::clone(&state);
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            if let Some(path) = find_markdown_arg(argv) {
+                let _ = app.emit("app:openExternalFile", json!({ "filePath": path }));
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(state)
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if state_for_close.allow_close.load(Ordering::SeqCst) {
+                    let _ = fs::remove_file(settings::recovery_path());
+                    return;
+                }
+                let dirty = *state_for_close.is_dirty.lock().unwrap();
+                if dirty {
+                    api.prevent_close();
+                    let _ = window.emit("app:closeRequested", ());
+                } else {
+                    let _ = fs::remove_file(settings::recovery_path());
+                }
+            }
+        })
         .setup(move |app| {
+            spawn_file_watcher(app.handle().clone(), Arc::clone(&state_for_watch));
+
             if let Some(win) = app.get_webview_window("main") {
-                // Window starts hidden (config). Size it for the actual first view
-                // *then* show — otherwise file-association opens flash the 720×520
-                // welcome frame before jumping to the editor.
                 if open_on_launch {
                     use tauri::{LogicalSize, Size};
                     let _ = win.set_size(Size::Logical(LogicalSize::new(1180.0, 760.0)));
@@ -62,7 +161,7 @@ pub fn run() {
                 let _ = win.set_focus();
                 let fallback = win.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    std::thread::sleep(Duration::from_millis(2500));
                     let _ = fallback.show();
                 });
             }

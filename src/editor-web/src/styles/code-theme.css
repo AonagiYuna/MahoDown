@@ -11,16 +11,54 @@
   margin: 14px 0 !important;
 }
 
-.prose pre.code-block .code-lang {
+.prose pre.code-block .code-head {
   position: absolute;
-  top: 6px;
-  right: 10px;
+  top: 5px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 2;
+}
+
+.prose pre.code-block .code-lang {
   font-size: 10px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
   font-family: var(--font-ui);
   user-select: none;
+}
+
+.prose pre.code-block .code-copy-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text2);
+  border-radius: 5px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  font-family: var(--font-ui);
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  cursor: pointer;
+}
+
+.prose pre.code-block:hover .code-copy-btn,
+.prose pre.code-block .code-copy-btn:focus-visible,
+.prose pre.code-block .code-copy-btn.copied {
+  opacity: 1;
+}
+
+.prose pre.code-block .code-copy-btn:hover {
+  color: var(--text);
+  border-color: var(--acc-b);
+  background: var(--seg);
+}
+
+.prose pre.code-block .code-copy-btn.copied {
+  color: var(--ok);
+  border-color: rgba(63, 158, 125, 0.45);
 }
 
 .prose pre.code-block code.hljs,

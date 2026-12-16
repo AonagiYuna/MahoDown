@@ -1,7 +1,31 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use tauri::{AppHandle, Emitter};
 
 use crate::settings::{get_secret, load_settings, AppSettings};
+
+const DOC_START: &str = "<<<MAHODOWN_DOC>>>";
+const DOC_END: &str = "<<<END>>>";
+
+fn is_local_endpoint(base: &str) -> bool {
+    let lower = base.to_ascii_lowercase();
+    lower.contains("://127.0.0.1")
+        || lower.contains("://localhost")
+        || lower.contains("://[::1]")
+        || lower.contains("://0.0.0.0")
+}
+
+fn resolve_api_key(base: &str) -> Result<Option<String>, String> {
+    let key = get_secret("ai", "token").filter(|s| !s.trim().is_empty());
+    if key.is_some() {
+        return Ok(key);
+    }
+    if is_local_endpoint(base) {
+        return Ok(None);
+    }
+    Err("请先在设置 → AI 中填写 API Key".into())
+}
 
 /// OpenAI-compatible chat completion (DeepSeek / OpenAI / Ollama / 硅基流动 / Moonshot …).
 pub fn complete(action: &str, text: &str, context: &str) -> Result<String, String> {
@@ -19,9 +43,7 @@ pub fn complete(action: &str, text: &str, context: &str) -> Result<String, Strin
     } else {
         settings.ai_model.trim().to_string()
     };
-    let key = get_secret("ai", "token")
-        .filter(|s| !s.is_empty())
-        .ok_or("请先在设置 → AI 中填写 API Key")?;
+    let key = resolve_api_key(&base)?;
 
     let (system, user) = build_messages(action, text, context)?;
     let body = json!({
@@ -34,36 +56,16 @@ pub fn complete(action: &str, text: &str, context: &str) -> Result<String, Strin
         "stream": false
     });
 
-    let content = post_completion(&base, &key, &body)?;
-    // Strip common markdown fences if model wraps entire answer
+    let content = post_completion(&base, key.as_deref(), &body)?;
     Ok(strip_outer_fence(&content))
 }
 
-const DOC_START: &str = "<<<MAHODOWN_DOC>>>";
-const DOC_END: &str = "<<<END>>>";
-
-/// Multi-turn chat that can also edit the whole document. `messages` is the
-/// panel's history (user/assistant). Returns `{ reply, document|null }`.
-pub fn chat(messages: &[(String, String)], document: &str, model_override: &str) -> Result<Value, String> {
-    let settings = load_settings();
-    let base = settings.ai_base_url.trim().trim_end_matches('/').to_string();
-    if base.is_empty() {
-        return Err("请先在设置 → AI 中配置 API Base URL".into());
-    }
-    let model = {
-        let m = model_override.trim();
-        if !m.is_empty() {
-            m.to_string()
-        } else if settings.ai_model.trim().is_empty() {
-            "deepseek-chat".to_string()
-        } else {
-            settings.ai_model.trim().to_string()
-        }
-    };
-    let key = get_secret("ai", "token")
-        .filter(|s| !s.is_empty())
-        .ok_or("请先在设置 → AI 中填写 API Key")?;
-
+fn build_chat_payload(
+    messages: &[(String, String)],
+    document: &str,
+    model: &str,
+    stream: bool,
+) -> Value {
     let system = format!(
         "你是 MahoDown 的写作助手，嵌入在一个 Markdown 编辑器里。\n\
          - 正常问答时用简洁中文回复。\n\
@@ -83,30 +85,224 @@ pub fn chat(messages: &[(String, String)], document: &str, model_override: &str)
         msgs.push(json!({ "role": r, "content": content }));
     }
 
-    let body = json!({ "model": model, "messages": msgs, "temperature": 0.5, "stream": false });
-    let content = post_completion(&base, &key, &body)?;
-    let (reply, doc) = split_doc(&content);
-    Ok(json!({ "reply": reply, "document": doc }))
+    json!({
+        "model": model,
+        "messages": msgs,
+        "temperature": 0.5,
+        "stream": stream
+    })
+}
+
+fn resolve_base_and_model(model_override: &str) -> Result<(String, String, Option<String>), String> {
+    let settings = load_settings();
+    let base = settings
+        .ai_base_url
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    if base.is_empty() {
+        return Err("请先在设置 → AI 中配置 API Base URL".into());
+    }
+    let model = {
+        let m = model_override.trim();
+        if !m.is_empty() {
+            m.to_string()
+        } else if settings.ai_model.trim().is_empty() {
+            "deepseek-chat".to_string()
+        } else {
+            settings.ai_model.trim().to_string()
+        }
+    };
+    let key = resolve_api_key(&base)?;
+    Ok((base, model, key))
+}
+
+/// Non-streaming chat fallback.
+pub fn chat(
+    messages: &[(String, String)],
+    document: &str,
+    model_override: &str,
+) -> Result<Value, String> {
+    let (base, model, key) = resolve_base_and_model(model_override)?;
+    let body = build_chat_payload(messages, document, &model, false);
+    let content = post_completion(&base, key.as_deref(), &body)?;
+    let (reply, doc, truncated) = split_doc(&content);
+    Ok(json!({ "reply": reply, "document": doc, "truncated": truncated }))
+}
+
+/// Streaming chat via SSE: emits `ai:stream` events to the frontend while assembling full output.
+pub fn chat_stream(
+    app: &AppHandle,
+    request_id: &str,
+    messages: &[(String, String)],
+    document: &str,
+    model_override: &str,
+) -> Result<Value, String> {
+    let (base, model, key) = resolve_base_and_model(model_override)?;
+    let body = build_chat_payload(messages, document, &model, true);
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut req = client
+        .post(chat_url(&base))
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream");
+    if let Some(k) = key.as_deref() {
+        req = req.header("Authorization", format!("Bearer {k}"));
+    }
+
+    let resp = req
+        .json(&body)
+        .send()
+        .map_err(|e| format!("AI 请求失败: {e}"))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let raw = resp.text().unwrap_or_default();
+        let hint = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| raw.chars().take(200).collect());
+        return Err(format!("AI 返回 {status}: {hint}"));
+    }
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Some proxies ignore stream:true and return plain application/json.
+    if content_type.contains("application/json") {
+        let raw = resp.text().map_err(|e| e.to_string())?;
+        let parsed: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("解析 AI 响应失败: {e}"))?;
+        let full = parsed
+            .pointer("/choices/0/message/content")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if full.is_empty() {
+            return Err("AI 未返回有效内容".into());
+        }
+        let (reply, doc, truncated) = split_doc(&full);
+        let _ = app.emit(
+            "ai:stream",
+            json!({ "requestId": request_id, "preview": reply, "receivingDoc": doc.is_some(), "done": true }),
+        );
+        return Ok(json!({ "reply": reply, "document": doc, "truncated": truncated }));
+    }
+
+    let reader = BufReader::new(resp);
+    let mut full = String::new();
+    let mut last_emit = std::time::Instant::now();
+
+    for line_res in reader.lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(':') {
+            continue;
+        }
+        let data = match trimmed.strip_prefix("data:") {
+            Some(d) => d.trim(),
+            None => continue,
+        };
+        if data == "[DONE]" {
+            break;
+        }
+        if let Ok(chunk) = serde_json::from_str::<Value>(data) {
+            let delta = chunk
+                .pointer("/choices/0/delta/content")
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    chunk
+                        .pointer("/choices/0/message/content")
+                        .and_then(|v| v.as_str())
+                });
+            if let Some(text) = delta {
+                full.push_str(text);
+                if last_emit.elapsed().as_millis() >= 60 {
+                    last_emit = std::time::Instant::now();
+                    let (visible_reply, receiving_doc) = stream_preview(&full);
+                    let _ = app.emit(
+                        "ai:stream",
+                        json!({
+                            "requestId": request_id,
+                            "preview": visible_reply,
+                            "receivingDoc": receiving_doc,
+                            "done": false
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    if full.trim().is_empty() {
+        return Err("AI 未返回有效内容".into());
+    }
+
+    let (reply, doc, truncated) = split_doc(&full);
+    let _ = app.emit(
+        "ai:stream",
+        json!({ "requestId": request_id, "preview": reply, "receivingDoc": false, "done": true }),
+    );
+    Ok(json!({ "reply": reply, "document": doc, "truncated": truncated }))
+}
+
+fn stream_preview(full: &str) -> (String, bool) {
+    if let Some(start) = full.find(DOC_START) {
+        let before = full[..start].trim();
+        let label = if before.is_empty() {
+            "正在生成文档改动…".to_string()
+        } else {
+            before.to_string()
+        };
+        return (label, true);
+    }
+    // Hide partial marker prefix near tail while streaming
+    let display = full.trim_end_matches('<').to_string();
+    (display, false)
 }
 
 /// Split an assistant reply into chat text + optional full-document block.
-fn split_doc(content: &str) -> (String, Option<String>) {
+/// Safety: if `DOC_START` appears without a matching `DOC_END`, the output was truncated —
+/// NEVER offer a partial/cut-off document for acceptance!
+pub fn split_doc(content: &str) -> (String, Option<String>, bool) {
     if let Some(start) = content.find(DOC_START) {
         let before = content[..start].trim().to_string();
         let after = &content[start + DOC_START.len()..];
-        let doc = match after.find(DOC_END) {
-            Some(end) => &after[..end],
-            None => after, // start marker but truncated / no end marker
-        };
-        let doc = doc.trim_matches(|c: char| c == '\n' || c == '\r').to_string();
-        let reply = if before.is_empty() {
-            "已更新文档，请在下方查看改动。".to_string()
+        if let Some(end) = after.find(DOC_END) {
+            let doc = after[..end]
+                .trim_matches(|c: char| c == '\n' || c == '\r')
+                .to_string();
+            let reply = if before.is_empty() {
+                "已生成文档改动，请在下方确认。".to_string()
+            } else {
+                before
+            };
+            return (reply, Some(doc), false);
         } else {
-            before
-        };
-        return (reply, Some(doc));
+            let reply = if before.is_empty() {
+                "⚠ AI 输出达到长度上限被截断，未完整生成文档（已拦截以免破坏原文）。建议分段落让 AI 修改。".to_string()
+            } else {
+                format!("{before}\n\n⚠ 文档输出被截断，未生成可应用改动（避免覆盖丢内容），建议分段落修改。")
+            };
+            return (reply, None, true);
+        }
     }
-    (content.trim().to_string(), None)
+    (content.trim().to_string(), None, false)
 }
 
 fn chat_url(base: &str) -> String {
@@ -120,15 +316,18 @@ fn chat_url(base: &str) -> String {
 }
 
 /// Shared OpenAI-compatible POST → assistant message content.
-fn post_completion(base: &str, key: &str, body: &Value) -> Result<String, String> {
+fn post_completion(base: &str, key: Option<&str>, body: &Value) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client
+    let mut req = client
         .post(chat_url(base))
-        .header("Authorization", format!("Bearer {key}"))
-        .header("Content-Type", "application/json")
+        .header("Content-Type", "application/json");
+    if let Some(k) = key {
+        req = req.header("Authorization", format!("Bearer {k}"));
+    }
+    let resp = req
         .json(body)
         .send()
         .map_err(|e| format!("AI 请求失败: {e}"))?;
@@ -178,9 +377,15 @@ fn build_messages(action: &str, text: &str, context: &str) -> Result<(String, St
             } else {
                 return Err("没有可续写的上下文".into());
             };
-            // Cap context size
             let ctx = if ctx.chars().count() > 3000 {
-                let s: String = ctx.chars().rev().take(3000).collect::<String>().chars().rev().collect();
+                let s: String = ctx
+                    .chars()
+                    .rev()
+                    .take(3000)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
                 s
             } else {
                 ctx.to_string()
@@ -196,7 +401,10 @@ fn build_messages(action: &str, text: &str, context: &str) -> Result<(String, St
             if text.is_empty() {
                 return Err("请先选中要翻译的文字".into());
             }
-            let mostly_cjk = text.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count()
+            let mostly_cjk = text
+                .chars()
+                .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+                .count()
                 * 2
                 > text.chars().filter(|c| !c.is_whitespace()).count();
             let direction = if mostly_cjk {
@@ -205,8 +413,7 @@ fn build_messages(action: &str, text: &str, context: &str) -> Result<(String, St
                 "将以下英文翻译成通顺中文"
             };
             Ok((
-                "你是翻译助手。保持 Markdown 结构。只输出译文，不要解释。"
-                    .into(),
+                "你是翻译助手。保持 Markdown 结构。只输出译文，不要解释.".into(),
                 format!("{direction}：\n\n{text}"),
             ))
         }
@@ -285,4 +492,27 @@ pub fn presets() -> Vec<HashMap<&'static str, &'static str>> {
             ("model", "qwen2.5"),
         ]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_doc_rejects_truncated_doc() {
+        let content = "我润色了第一段。\n<<<MAHODOWN_DOC>>>\n# 标题\n只写了一半";
+        let (reply, doc, truncated) = split_doc(content);
+        assert!(truncated);
+        assert!(doc.is_none());
+        assert!(reply.contains("截断"));
+    }
+
+    #[test]
+    fn split_doc_accepts_complete_doc() {
+        let content = "已润色。\n<<<MAHODOWN_DOC>>>\n# 标题\n正文\n<<<END>>>";
+        let (reply, doc, truncated) = split_doc(content);
+        assert!(!truncated);
+        assert_eq!(reply, "已润色。");
+        assert_eq!(doc.as_deref(), Some("# 标题\n正文"));
+    }
 }

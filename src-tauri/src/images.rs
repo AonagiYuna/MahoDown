@@ -132,12 +132,40 @@ fn upload_github(
     .replace('\\', "/");
     let content_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let url = format!("https://api.github.com/repos/{owner}/{repo}/contents/{object_path}");
+    let cdn = format!("https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{object_path}");
     let client = reqwest::blocking::Client::new();
-    let body = serde_json::json!({
+
+    // Check if the same content-addressed file already exists on GitHub (avoids 422 missing sha).
+    let check = client
+        .get(&url)
+        .query(&[("ref", branch)])
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", "MahoDown")
+        .header("Accept", "application/vnd.github+json")
+        .send();
+    let existing_sha = if let Ok(r) = check {
+        if r.status().is_success() {
+            // Since filename is derived from SHA-256 of bytes, an existing object has identical content.
+            return Ok(serde_json::json!({
+                "objectPath": object_path,
+                "markdownUrl": cdn,
+                "contentType": content_type,
+                "size": bytes.len()
+            }));
+        }
+        None::<String>
+    } else {
+        None
+    };
+
+    let mut body = serde_json::json!({
         "message": format!("upload {original_file_name}"),
         "content": content_b64,
         "branch": branch
     });
+    if let Some(sha) = existing_sha {
+        body["sha"] = serde_json::Value::String(sha);
+    }
     let resp = client
         .put(&url)
         .header("Authorization", format!("Bearer {token}"))
@@ -149,7 +177,6 @@ fn upload_github(
     if !resp.status().is_success() {
         return Err(format!("GitHub 上传失败: {}", resp.status()));
     }
-    let cdn = format!("https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{object_path}");
     Ok(serde_json::json!({
         "objectPath": object_path,
         "markdownUrl": cdn,
@@ -196,16 +223,29 @@ fn upload_smms(settings: &AppSettings, source: &Path, original_file_name: &str) 
     }))
 }
 
+fn normalize_picgo_endpoint(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "http://127.0.0.1:36677/upload".to_string();
+    }
+    if trimmed.ends_with("/upload") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/upload")
+    }
+}
+
 fn upload_picgo(settings: &AppSettings, source: &Path) -> Result<serde_json::Value, String> {
     let cfg = resolve_host_config(settings, "picgo");
-    let endpoint = cfg
+    let raw_endpoint = cfg
         .get("endpoint")
         .map(|s| s.as_str())
         .unwrap_or("http://127.0.0.1:36677/upload");
+    let endpoint = normalize_picgo_endpoint(raw_endpoint);
     let client = reqwest::blocking::Client::new();
     let body = serde_json::json!({ "list": [source.to_string_lossy()] });
     let resp = client
-        .post(endpoint)
+        .post(&endpoint)
         .json(&body)
         .send()
         .map_err(|e| format!("PicGo 连接失败: {e}"))?;
@@ -213,7 +253,6 @@ fn upload_picgo(settings: &AppSettings, source: &Path) -> Result<serde_json::Val
     let url = json
         .pointer("/result/0")
         .and_then(|u| u.as_str())
-        .or_else(|| json.pointer("/success").and_then(|_| json.pointer("/result/0")).and_then(|u| u.as_str()))
         .ok_or("PicGo 未返回 URL")?;
     Ok(serde_json::json!({
         "objectPath": url,
@@ -231,25 +270,50 @@ fn upload_custom(
 ) -> Result<serde_json::Value, String> {
     let cfg = resolve_host_config(settings, "custom");
     let url = cfg.get("url").ok_or("请配置自定义上传 URL")?;
-    let field = cfg.get("fileField").map(|s| s.as_str()).unwrap_or("file");
-    let json_path = cfg.get("jsonPath").map(|s| s.as_str()).unwrap_or("url");
+    let mode = cfg
+        .get("mode")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "multipart".into());
+    let field = cfg
+        .get("fileField")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("file");
+    let json_path = cfg
+        .get("jsonPath")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("url");
     let bytes = fs::read(source).map_err(|e| e.to_string())?;
     let client = reqwest::blocking::Client::new();
-    let part = reqwest::blocking::multipart::Part::bytes(bytes.clone())
-        .file_name(original_file_name.to_string())
-        .mime_str(content_type)
-        .unwrap_or_else(|_| {
-            reqwest::blocking::multipart::Part::bytes(bytes.clone())
-                .file_name(original_file_name.to_string())
+    let mut req = if mode == "json" {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let payload = serde_json::json!({
+            field: b64,
+            "fileName": original_file_name,
+            "contentType": content_type
         });
-    let form = reqwest::blocking::multipart::Form::new().part(field.to_string(), part);
-    let mut req = client.post(url).multipart(form);
+        client.post(url).json(&payload)
+    } else {
+        let part = reqwest::blocking::multipart::Part::bytes(bytes.clone())
+            .file_name(original_file_name.to_string())
+            .mime_str(content_type)
+            .unwrap_or_else(|_| {
+                reqwest::blocking::multipart::Part::bytes(bytes.clone())
+                    .file_name(original_file_name.to_string())
+            });
+        let form = reqwest::blocking::multipart::Form::new().part(field.to_string(), part);
+        client.post(url).multipart(form)
+    };
     if let Some(token) = cfg.get("token") {
         if !token.is_empty() {
             req = req.header("Authorization", format!("Bearer {token}"));
         }
     }
     let resp = req.send().map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("自定义 API 返回 HTTP {}", resp.status()));
+    }
     let body: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
     let markdown_url = extract_json_path(&body, json_path)
         .ok_or_else(|| format!("自定义 API 未在路径 {json_path} 找到 URL"))?;
@@ -321,11 +385,12 @@ fn upload_s3(
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("png");
-    let key = format!(
-        "{}/{}",
-        prefix.trim_matches('/'),
+    let trimmed_prefix = prefix.trim().trim_matches('/');
+    let key = if trimmed_prefix.is_empty() {
         format!("{hash}.{ext}")
-    )
+    } else {
+        format!("{trimmed_prefix}/{hash}.{ext}")
+    }
     .replace('\\', "/");
 
     // Virtual-host style: https://bucket.endpoint/key  OR path style https://endpoint/bucket/key
@@ -484,18 +549,62 @@ pub fn test_connection(settings: &AppSettings, host_id: &str) -> Result<(bool, S
     }
 }
 
+fn percent_decode_basic(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+fn is_allowed_image_ext(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif")
+    )
+}
+
 pub fn read_asset(document_path: Option<&str>, relative_path: &str) -> Result<serde_json::Value, String> {
     let doc = document_path.ok_or("请先打开或保存文档")?;
     let base = Path::new(doc).parent().ok_or("无效文档路径")?;
-    let rel = relative_path.trim_start_matches("./").replace('\\', "/");
+    let decoded = percent_decode_basic(relative_path.trim());
+    let rel = decoded.trim_start_matches("./").replace('\\', "/");
+
+    // Reject absolute paths or excessive upward traversal (allow up to 4 parent dirs like ../../assets/a.png).
+    if rel.starts_with('/') || rel.contains(':') {
+        return Err("非法路径".into());
+    }
+    let parent_hops = rel.split('/').filter(|s| *s == "..").count();
+    if parent_hops > 4 {
+        return Err("路径层级超出允许范围".into());
+    }
+
     let full = base.join(&rel);
     let full = full
         .canonicalize()
         .map_err(|_| "读取图片失败。".to_string())?;
     let base_c = base.canonicalize().map_err(|e| e.to_string())?;
-    if !full.starts_with(&base_c) {
-        return Err("非法路径".into());
+
+    // If navigating outside doc directory via `..`, strictly require a recognized image extension.
+    if !full.starts_with(&base_c) && !is_allowed_image_ext(&full) {
+        return Err("仅允许读取常见图片格式".into());
     }
+
     let bytes = fs::read(&full).map_err(|_| "读取图片失败。".to_string())?;
     let mime = mime_guess::from_path(&full)
         .first_or_octet_stream()
@@ -505,5 +614,63 @@ pub fn read_asset(document_path: Option<&str>, relative_path: &str) -> Result<se
     Ok(serde_json::json!({
         "dataUrl": format!("data:{mime};base64,{b64}"),
         "relativePath": rel
+    }))
+}
+
+/// Scan `./img` next to the current document and optionally delete unreferenced image files.
+pub fn cleanup_unused_local_images(
+    document_path: Option<&str>,
+    referenced_rel_paths: &[String],
+    dry_run: bool,
+) -> Result<serde_json::Value, String> {
+    let doc = document_path.ok_or("请先保存文档")?;
+    let doc_dir = Path::new(doc).parent().ok_or("无效文档路径")?;
+    let img_dir = doc_dir.join("img");
+    if !img_dir.is_dir() {
+        return Ok(serde_json::json!({ "unused": [], "removed": 0, "freedBytes": 0 }));
+    }
+
+    let ref_names: HashSet<String> = referenced_rel_paths
+        .iter()
+        .filter_map(|p| {
+            let clean = percent_decode_basic(p).replace('\\', "/");
+            Path::new(&clean)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .collect();
+
+    let mut unused = Vec::new();
+    let mut removed = 0usize;
+    let mut freed_bytes = 0u64;
+
+    for entry in fs::read_dir(&img_dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if !path.is_file() || !is_allowed_image_ext(&path) {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        if ref_names.contains(&name.to_ascii_lowercase()) {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        unused.push(serde_json::json!({ "name": name, "size": size }));
+        freed_bytes += size;
+        if !dry_run && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+
+    Ok(serde_json::json!({
+        "unused": unused,
+        "count": unused.len(),
+        "removed": removed,
+        "freedBytes": freed_bytes
     }))
 }

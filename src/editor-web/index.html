@@ -55,18 +55,31 @@
       }
     </style>
     <script>
-      // Apply cached theme before first paint (set by the app after settings load).
+      // Apply cached theme & atmosphere before first paint (set by the app after settings load).
       try {
         var c = JSON.parse(localStorage.getItem("maho.bootCache") || "{}");
+        var atm = c.atmosphere || "default";
         var pref = c.theme || "system";
         var dark =
-          pref === "dark" ||
-          (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          atm === "aurora" ||
+          (atm !== "sepia" &&
+            atm !== "forest" &&
+            (pref === "dark" ||
+              (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)));
         if (dark) document.documentElement.dataset.theme = "dark";
-        if (dark) {
-          document.documentElement.style.background = "#0b0c0f";
-          document.body && (document.body.style.background = "#0b0c0f");
-        }
+        if (atm && atm !== "default") document.documentElement.dataset.atmosphere = atm;
+        var bg =
+          atm === "aurora"
+            ? "#111122"
+            : atm === "sepia"
+              ? "#f6efe0"
+              : atm === "forest"
+                ? "#eff6f1"
+                : dark
+                  ? "#16171b"
+                  : "#fbfaf8";
+        document.documentElement.style.background = bg;
+        document.body && (document.body.style.background = bg);
       } catch (e) {}
     </script>
   </head>

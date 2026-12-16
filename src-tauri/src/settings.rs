@@ -46,6 +46,45 @@ pub struct AppSettings {
     pub ai_base_url: String,
     #[serde(default = "default_ai_model")]
     pub ai_model: String,
+    /// Atmosphere preset: paper | midnight | sepia | forest | aurora
+    #[serde(default = "default_atmosphere")]
+    pub atmosphere: String,
+    /// Prose font preset: sans | serif | kai | custom font name
+    #[serde(default = "default_prose_font")]
+    pub prose_font: String,
+    /// Code font preset: cascadia | jetbrains | consolas | fira
+    #[serde(default = "default_mono_font")]
+    pub mono_font: String,
+    /// Auto-save mode: off | afterDelay | onBlur
+    #[serde(default = "default_auto_save")]
+    pub auto_save_mode: String,
+    #[serde(default = "default_auto_save_delay")]
+    pub auto_save_delay_ms: i32,
+    #[serde(default)]
+    pub typewriter_mode: bool,
+    #[serde(default)]
+    pub focus_spotlight: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: i32,
+}
+
+fn default_atmosphere() -> String {
+    "default".into()
+}
+fn default_prose_font() -> String {
+    "sans".into()
+}
+fn default_mono_font() -> String {
+    "cascadia".into()
+}
+fn default_auto_save() -> String {
+    "afterDelay".into()
+}
+fn default_auto_save_delay() -> i32 {
+    1500
+}
+fn default_sidebar_width() -> i32 {
+    210
 }
 
 fn default_ui_scale() -> f64 {
@@ -105,6 +144,14 @@ impl Default for AppSettings {
             ui_scale: 1.0,
             ai_base_url: default_ai_base(),
             ai_model: default_ai_model(),
+            atmosphere: default_atmosphere(),
+            prose_font: default_prose_font(),
+            mono_font: default_mono_font(),
+            auto_save_mode: default_auto_save(),
+            auto_save_delay_ms: default_auto_save_delay(),
+            typewriter_mode: false,
+            focus_spotlight: false,
+            sidebar_width: default_sidebar_width(),
         }
     }
 }
@@ -130,6 +177,10 @@ pub fn snapshots_dir() -> PathBuf {
     let dir = app_data_dir().join("Snapshots");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+pub fn recovery_path() -> PathBuf {
+    app_data_dir().join("recovery.json")
 }
 
 pub fn load_settings() -> AppSettings {
@@ -178,6 +229,18 @@ pub fn merge_settings(mut current: AppSettings, patch: &Value) -> AppSettings {
         apply_f64(obj, "uiScale", &mut current.ui_scale);
         apply_string(obj, "aiBaseUrl", &mut current.ai_base_url);
         apply_string(obj, "aiModel", &mut current.ai_model);
+        apply_string(obj, "atmosphere", &mut current.atmosphere);
+        apply_string(obj, "proseFont", &mut current.prose_font);
+        apply_string(obj, "monoFont", &mut current.mono_font);
+        apply_string(obj, "autoSaveMode", &mut current.auto_save_mode);
+        if let Some(v) = obj.get("autoSaveDelayMs").and_then(|x| x.as_i64()) {
+            current.auto_save_delay_ms = (v as i32).clamp(400, 30_000);
+        }
+        apply_bool(obj, "typewriterMode", &mut current.typewriter_mode);
+        apply_bool(obj, "focusSpotlight", &mut current.focus_spotlight);
+        if let Some(v) = obj.get("sidebarWidth").and_then(|x| x.as_i64()) {
+            current.sidebar_width = (v as i32).clamp(150, 420);
+        }
         if let Some(hosts) = obj.get("imageHostConfigs") {
             if let Ok(map) = serde_json::from_value::<HashMap<String, HashMap<String, String>>>(hosts.clone())
             {
@@ -220,13 +283,121 @@ pub fn remember_recent(settings: &mut AppSettings, path: &str) {
     settings.recent_files.truncate(20);
 }
 
+#[cfg(target_os = "windows")]
+mod dpapi {
+    use std::ptr;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut std::ffi::c_void,
+            p_prompt_struct: *mut std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut std::ffi::c_void,
+            p_prompt_struct: *mut std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+
+    pub fn protect(plain: &[u8]) -> Option<Vec<u8>> {
+        let input = DataBlob {
+            cb_data: plain.len() as u32,
+            pb_data: plain.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &input,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0x01, // CRYPTPROTECT_UI_FORBIDDEN
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pb_data.is_null() {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize) };
+        let res = slice.to_vec();
+        unsafe {
+            LocalFree(output.pb_data as *mut std::ffi::c_void);
+        }
+        Some(res)
+    }
+
+    pub fn unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
+        let input = DataBlob {
+            cb_data: cipher.len() as u32,
+            pb_data: cipher.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &input,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0x01,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pb_data.is_null() {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize) };
+        let res = slice.to_vec();
+        unsafe {
+            LocalFree(output.pb_data as *mut std::ffi::c_void);
+        }
+        Some(res)
+    }
+}
+
 pub fn set_secret(host_id: &str, key: &str, value: &str) -> Result<(), String> {
     if value.is_empty() || value == "********" {
         return Ok(());
     }
     let name = format!("{host_id}_{key}");
     let path = secrets_dir().join(name);
-    // Simple obfuscation (not DPAPI); good enough for local beta. Upgrade later.
+    #[cfg(target_os = "windows")]
+    if let Some(protected) = dpapi::protect(value.as_bytes()) {
+        let encoded = format!(
+            "dpapi:{}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &protected)
+        );
+        return fs::write(path, encoded).map_err(|e| e.to_string());
+    }
     let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, value.as_bytes());
     fs::write(path, encoded).map_err(|e| e.to_string())
 }
@@ -236,7 +407,15 @@ pub fn get_secret(host_id: &str, key: &str) -> Option<String> {
     let path = secrets_dir().join(name);
     let bytes = fs::read(path).ok()?;
     let text = String::from_utf8(bytes).ok()?;
-    let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text.trim()).ok()?;
+    let trimmed = text.trim();
+    #[cfg(target_os = "windows")]
+    if let Some(rest) = trimmed.strip_prefix("dpapi:") {
+        let cipher = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, rest).ok()?;
+        let plain = dpapi::unprotect(&cipher)?;
+        return String::from_utf8(plain).ok();
+    }
+    // Backward compatibility with legacy plain-base64 secret files.
+    let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, trimmed).ok()?;
     String::from_utf8(decoded).ok()
 }
 

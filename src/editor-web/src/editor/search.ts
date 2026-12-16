@@ -5,6 +5,13 @@ export type SearchHit = {
   index: number;
   from: number;
   to: number;
+  matchedText: string;
+};
+
+export type SearchOptions = {
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
 };
 
 function lineColAt(markdown: string, at: number): { line: number; col: number } {
@@ -14,86 +21,141 @@ function lineColAt(markdown: string, at: number): { line: number; col: number } 
   return { line, col: lastNl < 0 ? at : at - lastNl - 1 };
 }
 
-function previewAt(markdown: string, at: number, queryLen: number): string {
+function previewAt(markdown: string, at: number, matchLen: number): string {
   const lastNl = markdown.lastIndexOf('\n', Math.max(0, at - 1));
   const lineStart = at === 0 ? 0 : lastNl + 1;
   const lineEnd = markdown.indexOf('\n', at);
   const lineText = markdown.slice(lineStart, lineEnd < 0 ? markdown.length : lineEnd);
   const col = at - lineStart;
   const start = Math.max(0, col - 24);
-  const end = Math.min(lineText.length, col + queryLen + 36);
+  const end = Math.min(lineText.length, col + matchLen + 36);
   return (start > 0 ? '…' : '') + lineText.slice(start, end) + (end < lineText.length ? '…' : '');
 }
 
-/** Document-wide substring hits. Offsets are into the given markdown string. */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Build a RegExp for search/replace; returns `{ regex }` or `{ error }` on invalid user regex. */
+export function buildSearchRegex(
+  query: string,
+  options: SearchOptions = {}
+): { regex: RegExp | null; error?: string } {
+  if (!query) return { regex: null };
+  const flags = options.caseSensitive ? 'gu' : 'giu';
+  let pattern = options.regex ? query : escapeRegExp(query);
+  if (options.wholeWord) {
+    // Unicode-aware word boundary that works nicely with both Latin words and CJK punctuation
+    pattern = `(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`;
+  }
+  try {
+    return { regex: new RegExp(pattern, flags) };
+  } catch (err) {
+    return {
+      regex: null,
+      error: err instanceof Error ? err.message : '正则表达式语法错误'
+    };
+  }
+}
+
+/** Document-wide search supporting case-sensitivity, whole-word, and regex modes. */
 export function findInMarkdown(
   markdown: string,
   query: string,
   limit = 200,
-  caseSensitive = false
+  caseSensitiveOrOpts: boolean | SearchOptions = false
 ): SearchHit[] {
-  const q = query;
-  if (!q) {
-    return [];
-  }
+  if (!query) return [];
+  const opts: SearchOptions =
+    typeof caseSensitiveOrOpts === 'boolean'
+      ? { caseSensitive: caseSensitiveOrOpts }
+      : caseSensitiveOrOpts;
+
+  const { regex } = buildSearchRegex(query, opts);
+  if (!regex) return [];
+
   const source = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const hay = caseSensitive ? source : source.toLowerCase();
-  const needle = caseSensitive ? q : q.toLowerCase();
   const hits: SearchHit[] = [];
-  let from = 0;
-  while (from < hay.length) {
-    const at = hay.indexOf(needle, from);
-    if (at < 0) {
-      break;
-    }
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(source)) !== null) {
+    const text = match[0] ?? '';
+    const at = match.index;
     const { line, col } = lineColAt(source, at);
     hits.push({
       line,
       col,
-      preview: previewAt(source, at, q.length),
+      preview: previewAt(source, at, Math.max(1, text.length)),
       index: hits.length,
       from: at,
-      to: at + q.length
+      to: at + text.length,
+      matchedText: text
     });
-    if (hits.length >= limit) {
-      return hits;
+    if (hits.length >= limit) break;
+    // Prevent infinite loops on zero-length regex matches (e.g. `^` or `(?=a)`)
+    if (text.length === 0) {
+      regex.lastIndex = at + 1;
     }
-    from = at + Math.max(1, needle.length);
   }
   return hits;
+}
+
+export function computeReplacement(
+  matchedText: string,
+  query: string,
+  replacement: string,
+  options: SearchOptions = {}
+): string {
+  if (!options.regex) {
+    return replacement;
+  }
+  const { regex } = buildSearchRegex(query, options);
+  if (!regex) return replacement;
+  // Support $1, $2, $&, etc. on single regex match
+  const single = new RegExp(regex.source, options.caseSensitive ? 'u' : 'iu');
+  return matchedText.replace(single, replacement);
 }
 
 export function replaceAllInMarkdown(
   markdown: string,
   query: string,
   replacement: string,
-  caseSensitive = false
+  caseSensitiveOrOpts: boolean | SearchOptions = false
 ): { next: string; count: number } {
-  if (!query) {
-    return { next: markdown, count: 0 };
-  }
+  if (!query) return { next: markdown, count: 0 };
+  const opts: SearchOptions =
+    typeof caseSensitiveOrOpts === 'boolean'
+      ? { caseSensitive: caseSensitiveOrOpts }
+      : caseSensitiveOrOpts;
   const source = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const hits = findInMarkdown(source, query, 100000, caseSensitive);
-  if (!hits.length) {
-    return { next: source, count: 0 };
-  }
+  const hits = findInMarkdown(source, query, 100000, opts);
+  if (!hits.length) return { next: source, count: 0 };
+
   let next = source;
   for (let i = hits.length - 1; i >= 0; i -= 1) {
     const hit = hits[i];
-    if (!hit) {
-      continue;
-    }
-    next = next.slice(0, hit.from) + replacement + next.slice(hit.to);
+    if (!hit) continue;
+    const rep = computeReplacement(hit.matchedText, query, replacement, opts);
+    next = next.slice(0, hit.from) + rep + next.slice(hit.to);
   }
   return { next, count: hits.length };
 }
 
-export function replaceHitInMarkdown(markdown: string, hit: SearchHit, replacement: string): string {
+export function replaceHitInMarkdown(
+  markdown: string,
+  hit: SearchHit,
+  replacement: string,
+  query?: string,
+  options?: SearchOptions
+): string {
   const source = markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   if (hit.from < 0 || hit.to > source.length || hit.from > hit.to) {
     return source;
   }
-  return source.slice(0, hit.from) + replacement + source.slice(hit.to);
+  const actual =
+    query && options?.regex
+      ? computeReplacement(source.slice(hit.from, hit.to), query, replacement, options)
+      : replacement;
+  return source.slice(0, hit.from) + actual + source.slice(hit.to);
 }
 
 /** Minimal line-based diff for history preview. */
@@ -104,7 +166,6 @@ export function simpleLineDiff(
   const a = before.replace(/\r\n/g, '\n').split('\n');
   const b = after.replace(/\r\n/g, '\n').split('\n');
   const out: Array<{ type: 'same' | 'add' | 'del'; text: string }> = [];
-  const max = Math.max(a.length, b.length);
   let i = 0;
   let j = 0;
   while (i < a.length && j < b.length) {
@@ -137,7 +198,6 @@ export function simpleLineDiff(
     out.push({ type: 'add', text: b[j] ?? '' });
     j += 1;
   }
-  void max;
   return out;
 }
 
@@ -162,9 +222,7 @@ export function groupSnapshotsByDay<T extends { createdAt: string }>(
 }
 
 function dayKey(d: Date): string {
-  if (Number.isNaN(d.getTime())) {
-    return '未知';
-  }
+  if (Number.isNaN(d.getTime())) return '未知';
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');

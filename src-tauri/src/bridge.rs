@@ -1,22 +1,38 @@
+use base64::Engine;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::ai;
+use crate::export_docx::{self, DocxMedia};
 use crate::export_html;
 use crate::history;
 use crate::images;
 use crate::settings::{
-    load_settings, merge_settings, remember_recent, save_settings, set_secret, settings_to_json,
+    load_settings, merge_settings, recovery_path, remember_recent, save_settings, set_secret,
+    settings_to_json,
 };
 use crate::update;
+
+#[derive(Clone, Debug)]
+pub struct WatchedMeta {
+    pub mtime: Option<SystemTime>,
+    pub len: u64,
+    pub hash: String,
+}
 
 pub struct AppState {
     pub current_file: Mutex<Option<String>>,
     pub is_dirty: Mutex<bool>,
+    pub allow_close: AtomicBool,
+    pub watched_files: Mutex<HashMap<String, WatchedMeta>>,
     /// File path passed on the command line (file association / "open with").
     /// Consumed once by the frontend via app:editorReady.
     pub launch_file: Mutex<Option<String>>,
@@ -29,10 +45,30 @@ impl Default for AppState {
         Self {
             current_file: Mutex::new(None),
             is_dirty: Mutex::new(false),
+            allow_close: AtomicBool::new(false),
+            watched_files: Mutex::new(HashMap::new()),
             launch_file: Mutex::new(None),
             launch_markdown: Mutex::new(None),
         }
     }
+}
+
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn record_watched(state: &AppState, path: &str, bytes: &[u8]) {
+    let meta = fs::metadata(path).ok();
+    let entry = WatchedMeta {
+        mtime: meta.as_ref().and_then(|m| m.modified().ok()),
+        len: meta.map(|m| m.len()).unwrap_or(bytes.len() as u64),
+        hash: hash_bytes(bytes),
+    };
+    state
+        .watched_files
+        .lock()
+        .unwrap()
+        .insert(path.to_string(), entry);
 }
 
 #[tauri::command]
@@ -44,14 +80,15 @@ pub async fn bridge_dispatch(
 ) -> Result<Value, String> {
     let state = Arc::clone(state.inner());
     let app2 = app.clone();
-    // Lightweight startup / settings reads stay on the async worker — spawn_blocking
-    // adds thread-pool latency that shows up on every cold launch.
     let light = matches!(
         command.as_str(),
         "app:editorReady"
             | "app:getSettings"
             | "app:getRecentFiles"
             | "app:setDirtyState"
+            | "app:forceClose"
+            | "file:setActive"
+            | "file:unwatch"
             | "ai:presets"
     );
     if light {
@@ -79,13 +116,21 @@ fn dispatch_sync(
             update_title(app, state);
             Ok(json!({ "ok": true }))
         }
+        "app:forceClose" => {
+            state.allow_close.store(true, Ordering::SeqCst);
+            *state.is_dirty.lock().unwrap() = false;
+            let _ = fs::remove_file(recovery_path());
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.close();
+            }
+            Ok(json!({ "ok": true }))
+        }
         "app:getSettings" => {
             let s = load_settings();
             Ok(ai::merge_ai_into_settings_json(settings_to_json(&s), &s))
         }
         "app:updateSettings" => {
             let mut merged = merge_settings(load_settings(), &payload);
-            // AI key via secret store
             if let Some(key) = payload.get("aiApiKey").and_then(|v| v.as_str()) {
                 if !key.is_empty() && key != "********" {
                     set_secret("ai", "token", key)?;
@@ -98,17 +143,17 @@ fn dispatch_sync(
                 merged.ai_model = v.trim().to_string();
             }
             save_settings(&merged)?;
-            Ok(ai::merge_ai_into_settings_json(settings_to_json(&merged), &merged))
+            Ok(ai::merge_ai_into_settings_json(
+                settings_to_json(&merged),
+                &merged,
+            ))
         }
         "ai:complete" => {
             let action = payload
                 .get("action")
                 .and_then(|v| v.as_str())
                 .unwrap_or("polish");
-            let text = payload
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let context = payload
                 .get("context")
                 .and_then(|v| v.as_str())
@@ -117,26 +162,33 @@ fn dispatch_sync(
             Ok(json!({ "content": content, "action": action }))
         }
         "ai:chat" => {
-            let messages: Vec<(String, String)> = payload
-                .get("messages")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|m| {
-                            let role = m.get("role").and_then(|r| r.as_str())?.to_string();
-                            let content = m.get("content").and_then(|c| c.as_str())?.to_string();
-                            Some((role, content))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let document = payload.get("document").and_then(|v| v.as_str()).unwrap_or("");
+            let messages = parse_chat_messages(&payload);
+            let document = payload
+                .get("document")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let model = payload.get("model").and_then(|v| v.as_str()).unwrap_or("");
             ai::chat(&messages, document, model)
         }
+        "ai:chatStream" => {
+            let messages = parse_chat_messages(&payload);
+            let document = payload
+                .get("document")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let model = payload.get("model").and_then(|v| v.as_str()).unwrap_or("");
+            let request_id = payload
+                .get("requestId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            ai::chat_stream(app, request_id, &messages, document, model)
+        }
         "ai:presets" => Ok(json!({ "presets": ai::presets() })),
         "app:checkUpdate" => update::check_update(),
-        "app:applyUpdate" => update::apply_update(app),
+        "app:applyUpdate" => {
+            state.allow_close.store(true, Ordering::SeqCst);
+            update::apply_update(app)
+        }
         "app:openExternal" => {
             let url = payload
                 .get("url")
@@ -144,7 +196,7 @@ fn dispatch_sync(
                 .ok_or("url required")?;
             update::open_external(url)?;
             Ok(json!({ "ok": true }))
-        },
+        }
         "app:getUpdateMeta" => Ok(json!({
             "currentVersion": env!("CARGO_PKG_VERSION"),
             "repo": update::GITHUB_REPO,
@@ -165,11 +217,47 @@ fn dispatch_sync(
                 .get("key")
                 .and_then(|v| v.as_str())
                 .unwrap_or("secret");
-            let value = payload
-                .get("value")
+            let value = payload.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            set_secret(host_id, key, value)?;
+            Ok(json!({ "ok": true }))
+        }
+        "recovery:save" => {
+            let markdown = payload
+                .get("markdown")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            set_secret(host_id, key, value)?;
+            let file_path = payload.get("filePath").and_then(|v| v.as_str());
+            let draft = json!({
+                "filePath": file_path,
+                "markdown": markdown,
+                "savedAt": chrono::Utc::now().to_rfc3339()
+            });
+            let text = serde_json::to_string(&draft).map_err(|e| e.to_string())?;
+            fs::write(recovery_path(), text).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        "recovery:clear" => {
+            let _ = fs::remove_file(recovery_path());
+            Ok(json!({ "ok": true }))
+        }
+        "file:setActive" => {
+            let path = payload
+                .get("filePath")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let dirty = payload
+                .get("isDirty")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            *state.current_file.lock().unwrap() = path;
+            *state.is_dirty.lock().unwrap() = dirty;
+            update_title(app, state);
+            Ok(json!({ "ok": true }))
+        }
+        "file:unwatch" => {
+            if let Some(p) = payload.get("filePath").and_then(|v| v.as_str()) {
+                state.watched_files.lock().unwrap().remove(p);
+            }
             Ok(json!({ "ok": true }))
         }
         "file:new" => {
@@ -183,14 +271,29 @@ fn dispatch_sync(
             }))
         }
         "file:open" => open_file(app, state, payload.get("filePath").and_then(|v| v.as_str())),
-        "file:save" => save_file(app, state, &payload, false),
-        "file:saveAs" => save_file(app, state, &payload, true),
+        "file:save" => save_file(app, state, &payload, false, false),
+        "file:saveAs" => save_file(app, state, &payload, true, false),
+        "file:saveSilent" => save_file(app, state, &payload, false, true),
+        "file:listDir" => list_dir_markdown(
+            state,
+            payload.get("dirPath").and_then(|v| v.as_str()),
+        ),
+        "file:pickFolder" => pick_folder(app),
+        "file:createInDir" => create_file_in_dir(
+            state,
+            payload.get("dirPath").and_then(|v| v.as_str()),
+            payload.get("fileName").and_then(|v| v.as_str()),
+        ),
         "file:readAsset" => {
             let rel = payload
                 .get("relativePath")
                 .and_then(|v| v.as_str())
                 .ok_or("relativePath required")?;
-            let doc = state.current_file.lock().unwrap().clone();
+            let doc = payload
+                .get("documentPath")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| state.current_file.lock().unwrap().clone());
             images::read_asset(doc.as_deref(), rel)
         }
         "temp:writeFile" => {
@@ -225,6 +328,27 @@ fn dispatch_sync(
                 .or_else(|| state.current_file.lock().unwrap().clone());
             let host = payload.get("hostId").and_then(|v| v.as_str());
             images::upload_image(&settings, source, name, ct, doc.as_deref(), host)
+        }
+        "image:cleanupUnused" => {
+            let doc = payload
+                .get("documentPath")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| state.current_file.lock().unwrap().clone());
+            let refs: Vec<String> = payload
+                .get("referenced")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let dry_run = payload
+                .get("dryRun")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            images::cleanup_unused_local_images(doc.as_deref(), &refs, dry_run)
         }
         "provider:testConnection" => {
             let host = payload
@@ -262,23 +386,36 @@ fn dispatch_sync(
         "history:load" => {
             let id = payload
                 .get("id")
+                .or_else(|| payload.get("snapshotId"))
                 .and_then(|v| v.as_str())
                 .ok_or("id required")?;
-            let path = state.current_file.lock().unwrap().clone();
+            let path = payload
+                .get("filePath")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| state.current_file.lock().unwrap().clone());
             Ok(json!({ "markdown": history::load_snapshot(path.as_deref(), id)? }))
         }
         "export:file" => export_file(app, &payload),
-        "print:document" => print_document(&payload),
+        "print:document" => Ok(json!({ "ok": true, "note": "请使用前端应用内打印" })),
         other => Err(format!("Unknown command: {other}")),
     }
 }
 
-fn print_document(_payload: &Value) -> Result<Value, String> {
-    // Printing is handled in-app (iframe + system print dialog) for correct images/layout.
-    Ok(json!({
-        "ok": true,
-        "note": "请使用前端应用内打印"
-    }))
+fn parse_chat_messages(payload: &Value) -> Vec<(String, String)> {
+    payload
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let role = m.get("role").and_then(|r| r.as_str())?.to_string();
+                    let content = m.get("content").and_then(|c| c.as_str())?.to_string();
+                    Some((role, content))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn ensure_nl(s: &str) -> String {
@@ -302,13 +439,32 @@ fn recent_items(settings: &crate::settings::AppSettings) -> Vec<Value> {
                 .and_then(|n| n.to_str())
                 .unwrap_or(p)
                 .to_string();
-            // Skip mtime stat on the hot path — UI only needs path + name at boot.
             json!({ "filePath": p, "fileName": name, "lastWriteTime": "" })
         })
         .collect()
 }
 
-/// Single cold-start payload: settings + optional pre-opened association doc.
+fn read_pending_recovery() -> Option<Value> {
+    let path = recovery_path();
+    let text = fs::read_to_string(&path).ok()?;
+    let val: Value = serde_json::from_str(&text).ok()?;
+    let md = val.get("markdown").and_then(|v| v.as_str())?;
+    if md.trim().is_empty() {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    // If filePath matches an existing disk file with identical content, discard stale draft
+    if let Some(fp) = val.get("filePath").and_then(|v| v.as_str()) {
+        if let Ok(disk) = fs::read_to_string(fp) {
+            if ensure_nl(&disk) == ensure_nl(md) {
+                let _ = fs::remove_file(&path);
+                return None;
+            }
+        }
+    }
+    Some(val)
+}
+
 fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
     let open = state.launch_file.lock().unwrap().take();
     let mut markdown = state.launch_markdown.lock().unwrap().take();
@@ -318,10 +474,12 @@ fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
         if markdown.is_none() {
             markdown = fs::read_to_string(path).ok();
         }
+        if let Some(ref md) = markdown {
+            record_watched(state, path, md.as_bytes());
+        }
         *state.current_file.lock().unwrap() = Some(path.clone());
         *state.is_dirty.lock().unwrap() = false;
         remember_recent(&mut settings, path);
-        // Persist recent list off the critical path.
         let to_save = settings.clone();
         std::thread::spawn(move || {
             let _ = save_settings(&to_save);
@@ -332,6 +490,7 @@ fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
     let settings_json = ai::merge_ai_into_settings_json(settings_to_json(&settings), &settings);
     let recent = recent_items(&settings);
     let md_out = markdown.map(|m| ensure_nl(&m));
+    let recovery = read_pending_recovery();
 
     Ok(json!({
         "isReady": true,
@@ -340,6 +499,7 @@ fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
         "markdown": md_out,
         "settings": settings_json,
         "recent": recent,
+        "recovery": recovery
     }))
 }
 
@@ -376,8 +536,11 @@ fn open_file(app: &AppHandle, state: &AppState, explicit: Option<&str>) -> Resul
             None => return Ok(json!({ "cancelled": true })),
         }
     };
-    let markdown = fs::read_to_string(&path).map_err(|e| format!("打开失败: {e}"))?;
+    let raw_bytes = fs::read(&path).map_err(|e| format!("打开失败: {e}"))?;
+    let markdown = String::from_utf8(raw_bytes.clone())
+        .map_err(|_| "文件不是有效的 UTF-8 文本".to_string())?;
     let path_str = path.to_string_lossy().to_string();
+    record_watched(state, &path_str, &raw_bytes);
     *state.current_file.lock().unwrap() = Some(path_str.clone());
     *state.is_dirty.lock().unwrap() = false;
     let mut settings = load_settings();
@@ -396,13 +559,23 @@ fn save_file(
     state: &AppState,
     payload: &Value,
     force_as: bool,
+    silent: bool,
 ) -> Result<Value, String> {
     let markdown = payload
         .get("markdown")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let mut path = state.current_file.lock().unwrap().clone();
+    let mut path = payload
+        .get("filePath")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| state.current_file.lock().unwrap().clone());
+
     if force_as || path.is_none() {
+        if silent {
+            return Ok(json!({ "skipped": true }));
+        }
         let suggested = path
             .as_ref()
             .and_then(|p| Path::new(p).file_name())
@@ -430,12 +603,17 @@ fn save_file(
     let path_str = path.ok_or("无保存路径")?;
     let content = ensure_nl(markdown);
     fs::write(&path_str, content.as_bytes()).map_err(|e| format!("保存失败: {e}"))?;
+    record_watched(state, &path_str, content.as_bytes());
+    let _ = fs::remove_file(recovery_path());
+
     *state.current_file.lock().unwrap() = Some(path_str.clone());
     *state.is_dirty.lock().unwrap() = false;
-    let mut settings = load_settings();
-    remember_recent(&mut settings, &path_str);
-    let _ = save_settings(&settings);
-    let _ = history::save_snapshot(Some(&path_str), &content, "manual-save");
+    if !silent {
+        let mut settings = load_settings();
+        remember_recent(&mut settings, &path_str);
+        let _ = save_settings(&settings);
+        let _ = history::save_snapshot(Some(&path_str), &content, "manual-save");
+    }
     update_title(app, state);
     Ok(json!({
         "filePath": path_str,
@@ -443,6 +621,162 @@ fn save_file(
         "isDirty": false,
         "saved": true
     }))
+}
+
+fn pick_folder(app: &AppHandle) -> Result<Value, String> {
+    match app.dialog().file().blocking_pick_folder() {
+        Some(FilePath::Path(p)) => Ok(json!({ "dirPath": p.to_string_lossy().to_string() })),
+        Some(_) => Err("不支持的目录类型".into()),
+        None => Ok(json!({ "cancelled": true })),
+    }
+}
+
+fn create_file_in_dir(
+    state: &AppState,
+    dir_opt: Option<&str>,
+    name_opt: Option<&str>,
+) -> Result<Value, String> {
+    let dir = match dir_opt {
+        Some(d) if !d.trim().is_empty() => PathBuf::from(d),
+        _ => state
+            .current_file
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|p| Path::new(p).parent().map(|pp| pp.to_path_buf()))
+            .ok_or("请先打开文件夹或保存当前文档")?,
+    };
+    let raw_name = name_opt.unwrap_or("").trim();
+    if raw_name.is_empty() || raw_name.contains('/') || raw_name.contains('\\') || raw_name.contains("..") {
+        return Err("无效文件名".into());
+    }
+    let final_name = if raw_name.ends_with(".md") || raw_name.ends_with(".markdown") {
+        raw_name.to_string()
+    } else {
+        format!("{raw_name}.md")
+    };
+    let full = dir.join(&final_name);
+    if full.exists() {
+        return Err("同名文件已存在".into());
+    }
+    let title = Path::new(&final_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("新文档");
+    let content = format!("# {title}\n\n");
+    fs::write(&full, content.as_bytes()).map_err(|e| format!("创建失败: {e}"))?;
+    let path_str = full.to_string_lossy().to_string();
+    record_watched(state, &path_str, content.as_bytes());
+    Ok(json!({
+        "filePath": path_str,
+        "markdown": content
+    }))
+}
+
+fn list_dir_markdown(state: &AppState, explicit_dir: Option<&str>) -> Result<Value, String> {
+    let root: Option<PathBuf> = match explicit_dir {
+        Some(d) if !d.trim().is_empty() => Some(PathBuf::from(d)),
+        _ => state
+            .current_file
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|p| Path::new(p).parent().map(|pp| pp.to_path_buf())),
+    };
+    let Some(dir) = root else {
+        return Ok(json!({ "dirPath": null, "entries": [] }));
+    };
+    if !dir.is_dir() {
+        return Ok(json!({ "dirPath": null, "entries": [] }));
+    }
+
+    let entries = scan_dir_entries(&dir, 0);
+    Ok(json!({
+        "dirPath": dir.to_string_lossy().to_string(),
+        "dirName": dir.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+        "entries": entries
+    }))
+}
+
+fn scan_dir_entries(dir: &Path, depth: usize) -> Vec<Value> {
+    if depth > 2 {
+        return vec![];
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.')
+            || matches!(
+                name.as_str(),
+                "node_modules" | "target" | "dist" | "build" | "img"
+            )
+        {
+            continue;
+        }
+        if path.is_dir() {
+            let children = scan_dir_entries(&path, depth + 1);
+            if !children.is_empty() {
+                dirs.push((
+                    name.to_lowercase(),
+                    json!({
+                        "kind": "dir",
+                        "name": name,
+                        "path": path.to_string_lossy().to_string(),
+                        "children": children
+                    }),
+                ));
+            }
+        } else if path.is_file() {
+            let is_md = matches!(
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .as_deref(),
+                Some("md" | "markdown" | "txt")
+            );
+            if is_md {
+                files.push((
+                    name.to_lowercase(),
+                    json!({
+                        "kind": "file",
+                        "name": name,
+                        "path": path.to_string_lossy().to_string()
+                    }),
+                ));
+            }
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out: Vec<Value> = dirs.into_iter().map(|(_, v)| v).collect();
+    out.extend(files.into_iter().map(|(_, v)| v));
+    out.truncate(150);
+    out
+}
+
+fn decode_media_item(val: &Value) -> Option<DocxMedia> {
+    let b64 = val.get("base64")?.as_str()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()?;
+    let ext = val
+        .get("ext")
+        .and_then(|v| v.as_str())
+        .unwrap_or("png")
+        .to_string();
+    let width_px = val.get("width").and_then(|v| v.as_u64()).unwrap_or(640) as u32;
+    let height_px = val.get("height").and_then(|v| v.as_u64()).unwrap_or(360) as u32;
+    Some(DocxMedia {
+        bytes,
+        ext,
+        width_px,
+        height_px,
+    })
 }
 
 fn export_file(app: &AppHandle, payload: &Value) -> Result<Value, String> {
@@ -466,9 +800,9 @@ fn export_file(app: &AppHandle, payload: &Value) -> Result<Value, String> {
 
     let (filter_name, exts, default_ext) = match format.as_str() {
         "html" => ("HTML", vec!["html"], "html"),
-        "pdf" => ("PDF", vec!["pdf"], "pdf"),
         "word" => ("Word", vec!["docx"], "docx"),
-        "png" => ("PNG", vec!["png"], "png"),
+        "png" => ("PNG 图片", vec!["png"], "png"),
+        "pdf" => ("HTML (打印转 PDF)", vec!["html"], "html"),
         _ => return Err("不支持的导出格式。".into()),
     };
 
@@ -485,145 +819,57 @@ fn export_file(app: &AppHandle, payload: &Value) -> Result<Value, String> {
     };
 
     match format.as_str() {
-        "html" => export_html::export_html(&path, title, markdown, dark)?,
-        "word" => write_simple_docx(&path, title, markdown)?,
-        "pdf" | "png" => {
-            // Save print-ready HTML next to chosen path (user can open later).
-            // Prefer in-app Ctrl+P for actual print / Save as PDF.
-            let html_path = if path.extension().and_then(|e| e.to_str()) == Some("html") {
-                path.clone()
-            } else {
-                path.with_extension("html")
-            };
-            export_html::export_html(&html_path, title, markdown, dark)?;
-            return Ok(json!({
-                "filePath": html_path.to_string_lossy(),
-                "format": "html",
-                "note": if format == "pdf" {
-                    "已保存打印用 HTML。建议用 Ctrl+P，打印机选「Microsoft Print to PDF」"
-                } else {
-                    "已保存预览 HTML。截图或 Ctrl+P 导出图片更稳妥"
+        "html" => {
+            if let Some(rendered) = payload.get("renderedHtml").and_then(|v| v.as_str()) {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-            }));
+                fs::write(&path, rendered.as_bytes()).map_err(|e| e.to_string())?;
+            } else {
+                export_html::export_html(&path, title, markdown, dark)?;
+            }
+        }
+        "word" => {
+            let mut media_by_url = HashMap::new();
+            if let Some(obj) = payload.get("docxMedia").and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(m) = decode_media_item(v) {
+                        media_by_url.insert(k.clone(), m);
+                    }
+                }
+            }
+            let mut mermaid_pngs = Vec::new();
+            if let Some(arr) = payload.get("mermaidPngs").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(m) = decode_media_item(item) {
+                        mermaid_pngs.push(m);
+                    }
+                }
+            }
+            export_docx::write_docx(&path, markdown, &media_by_url, &mermaid_pngs)?;
+        }
+        "png" => {
+            let b64 = payload
+                .get("pngBase64")
+                .and_then(|v| v.as_str())
+                .ok_or("缺少图片数据")?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|_| "PNG 数据解码失败".to_string())?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(&path, &bytes).map_err(|e| format!("写入 PNG 失败: {e}"))?;
+        }
+        "pdf" => {
+            if let Some(rendered) = payload.get("renderedHtml").and_then(|v| v.as_str()) {
+                fs::write(&path, rendered.as_bytes()).map_err(|e| e.to_string())?;
+            } else {
+                export_html::export_html(&path, title, markdown, dark)?;
+            }
         }
         _ => {}
     }
 
     Ok(json!({ "filePath": path.to_string_lossy(), "format": format }))
-}
-
-fn write_simple_docx(path: &Path, title: &str, markdown: &str) -> Result<(), String> {
-    use std::io::Write;
-    let file = fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipWriter::new(file);
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-
-    zip.start_file("[Content_Types].xml", opts)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(
-        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-</Types>"#,
-    )
-    .map_err(|e| e.to_string())?;
-
-    zip.start_file("_rels/.rels", opts)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(
-        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>"#,
-    )
-    .map_err(|e| e.to_string())?;
-
-    zip.start_file("word/_rels/document.xml.rels", opts)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(
-        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>"#,
-    )
-    .map_err(|e| e.to_string())?;
-
-    zip.start_file("word/styles.xml", opts)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(
-        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="24"/></w:rPr></w:style>
-</w:styles>"#,
-    )
-    .map_err(|e| e.to_string())?;
-
-    let mut body = String::new();
-    body.push_str(&para_styled(title, "Heading1"));
-    let mut in_code = false;
-    let mut code = String::new();
-    for line in markdown.replace("\r\n", "\n").lines() {
-        if line.starts_with("```") {
-            if in_code {
-                body.push_str(&para_styled(&code, "Normal"));
-                code.clear();
-                in_code = false;
-            } else {
-                in_code = true;
-            }
-            continue;
-        }
-        if in_code {
-            code.push_str(line);
-            code.push('\n');
-            continue;
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("### ") {
-            body.push_str(&para_styled(rest, "Heading3"));
-        } else if let Some(rest) = line.strip_prefix("## ") {
-            body.push_str(&para_styled(rest, "Heading2"));
-        } else if let Some(rest) = line.strip_prefix("# ") {
-            body.push_str(&para_styled(rest, "Heading1"));
-        } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            body.push_str(&para_styled(&format!("• {rest}"), "Normal"));
-        } else {
-            body.push_str(&para_styled(line, "Normal"));
-        }
-    }
-    let document = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>{body}<w:sectPr/></w:body>
-</w:document>"#
-    );
-    zip.start_file("word/document.xml", opts)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(document.as_bytes())
-        .map_err(|e| e.to_string())?;
-    zip.finish().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn para_styled(text: &str, style: &str) -> String {
-    format!(
-        r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-        xml_esc(text)
-    )
-}
-
-fn xml_esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }

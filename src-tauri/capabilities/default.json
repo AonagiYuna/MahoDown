@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:event:default",
     "core:window:default",
     "core:window:allow-close",
     "core:window:allow-minimize",
@@ -22,28 +23,6 @@
     "core:window:allow-scale-factor",
     "dialog:default",
     "dialog:allow-open",
-    "dialog:allow-save",
-    "fs:default",
-    "fs:allow-read-file",
-    "fs:allow-write-file",
-    "fs:allow-read-dir",
-    "fs:allow-mkdir",
-    "fs:allow-exists",
-    "fs:allow-copy-file",
-    "fs:allow-remove",
-    "fs:allow-rename",
-    "fs:allow-stat",
-    {
-      "identifier": "fs:scope",
-      "allow": [
-        { "path": "$APPDATA/**" },
-        { "path": "$APPLOCALDATA/**" },
-        { "path": "$HOME/**" },
-        { "path": "$TEMP/**" },
-        { "path": "$DOWNLOAD/**" },
-        { "path": "$DOCUMENT/**" },
-        { "path": "**" }
-      ]
-    }
+    "dialog:allow-save"
   ]
 }

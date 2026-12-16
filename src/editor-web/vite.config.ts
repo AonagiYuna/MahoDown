@@ -39,16 +39,30 @@ export default defineConfig({
           if (!id.includes('node_modules')) {
             return;
           }
-          if (id.includes('@milkdown') || id.includes('prosemirror') || id.includes('/katex')) {
+          if (id.includes('/katex') || id.includes('\\katex')) {
+            return 'katex';
+          }
+          if (id.includes('@milkdown') || id.includes('prosemirror')) {
             return 'milkdown';
           }
+          // Keep core CodeMirror runtime together, while letting @codemirror/lang-*
+          // (except markdown) and @codemirror/legacy-modes split into lazy on-demand chunks!
+          const isLazyCmLang =
+            (id.includes('@codemirror/lang-') && !id.includes('@codemirror/lang-markdown')) ||
+            id.includes('@codemirror/legacy-modes') ||
+            (id.includes('@lezer/') &&
+              !id.includes('@lezer/common') &&
+              !id.includes('@lezer/highlight') &&
+              !id.includes('@lezer/lr') &&
+              !id.includes('@lezer/markdown'));
           if (
-            id.includes('@codemirror') ||
-            id.includes('codemirror') ||
-            id.includes('@lezer') ||
-            id.includes('/crelt') ||
-            id.includes('/style-mod') ||
-            id.includes('/w3c-keyname')
+            !isLazyCmLang &&
+            (id.includes('@codemirror') ||
+              id.includes('codemirror') ||
+              id.includes('@lezer') ||
+              id.includes('/crelt') ||
+              id.includes('/style-mod') ||
+              id.includes('/w3c-keyname'))
           ) {
             return 'codemirror';
           }

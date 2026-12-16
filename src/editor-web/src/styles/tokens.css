@@ -1,4 +1,4 @@
-/* Exact tokens from MahoDown design 4b / prototype */
+/* Exact tokens from MahoDown design 4b + Atmosphere & Typography presets */
 :root {
   color-scheme: light dark;
   --desk: #d9d5cd;
@@ -27,17 +27,31 @@
   --caption-inset: 140px;
   --titlebar-h: 38px;
   --status-h: 27px;
-  --outline-w: 186px;
-  /* Design base 552px; grow with window so maximize/fullscreen uses the space */
+  --outline-w: 210px;
   --prose-w: clamp(480px, 56vw, 920px);
   --prose-pad-x: clamp(24px, 4vw, 64px);
   --ui-scale: 1;
   --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-prose: var(--font-ui);
   --font-serif: "Songti SC", "SimSun", "Noto Serif CJK SC", "STSong", serif;
   --font-mono: "Cascadia Mono", "Consolas", "Sarasa Mono SC", monospace;
   --grad: linear-gradient(135deg, #5b8fdd, #9d8cf0);
   --grad-soft: linear-gradient(135deg, rgba(91, 143, 221, 0.12), rgba(157, 140, 240, 0.14));
   --selection: rgba(157, 140, 240, 0.32);
+  /* Editorial prose semantic accents (rich yet calm for long reading) */
+  --doc-h2: #2b4e8a;
+  --doc-h3: #5b4aa6;
+  --doc-h4: #2d736b;
+  --doc-strong: #1e2d4a;
+  --doc-em: #6e488c;
+  --doc-link: #2f6fd0;
+  --doc-link-underline: rgba(47, 111, 208, 0.36);
+  --doc-code-text: #b83b64;
+  --doc-code-bg: rgba(184, 59, 100, 0.075);
+  --doc-code-border: rgba(184, 59, 100, 0.15);
+  --doc-quote-bg: rgba(130, 118, 224, 0.065);
+  --doc-table-stripe: rgba(91, 143, 221, 0.035);
+  --doc-table-hover: rgba(157, 140, 240, 0.07);
 }
 
 :root[data-theme="dark"] {
@@ -61,6 +75,129 @@
   --acc-purple: #b3a4f7;
   --seg: rgba(255, 255, 255, 0.06);
   --selection: rgba(157, 140, 240, 0.32);
+  --doc-h2: #9ec0f8;
+  --doc-h3: #c3b2fb;
+  --doc-h4: #79d2c2;
+  --doc-strong: #f0f1fa;
+  --doc-em: #d8b2f2;
+  --doc-link: #7cb4ff;
+  --doc-link-underline: rgba(124, 180, 255, 0.4);
+  --doc-code-text: #f29ab8;
+  --doc-code-bg: rgba(242, 154, 184, 0.11);
+  --doc-code-border: rgba(242, 154, 184, 0.2);
+  --doc-quote-bg: rgba(157, 140, 240, 0.08);
+  --doc-table-stripe: rgba(255, 255, 255, 0.025);
+  --doc-table-hover: rgba(157, 140, 240, 0.09);
+}
+
+/* ========== Writing Atmosphere Presets ========== */
+:root[data-atmosphere="sepia"] {
+  --desk: #e3d6be;
+  --bg: #f6efe0;
+  --chrome: #ebe1cc;
+  --panel: #f1e8d6;
+  --code-bg: #ece2ce;
+  --text: #35291e;
+  --text-body: #493b2c;
+  --text2: #76624d;
+  --text-name: #4b3c2d;
+  --muted: #9b8872;
+  --muted-outline: #9b8872;
+  --outline-item: #715e4a;
+  --outline-dim: #95826c;
+  --acc-a: #b8733e;
+  --acc-b: #9d6847;
+  --acc-text: #9e5d2d;
+  --acc-purple: #8f5732;
+  --grad: linear-gradient(135deg, #c28046, #945d3b);
+  --selection: rgba(184, 115, 62, 0.28);
+  --doc-h2: #7e441c;
+  --doc-h3: #8c5533;
+  --doc-h4: #566842;
+  --doc-strong: #46230d;
+  --doc-em: #874b37;
+  --doc-link: #9e5624;
+  --doc-link-underline: rgba(158, 86, 36, 0.36);
+  --doc-code-text: #a6432b;
+  --doc-code-bg: rgba(166, 67, 43, 0.09);
+  --doc-code-border: rgba(166, 67, 43, 0.17);
+  --doc-quote-bg: rgba(184, 115, 62, 0.08);
+  --doc-table-stripe: rgba(154, 102, 52, 0.045);
+  --doc-table-hover: rgba(184, 115, 62, 0.09);
+}
+
+:root[data-atmosphere="forest"] {
+  --desk: #d3e1d6;
+  --bg: #eff6f1;
+  --chrome: #e2ede5;
+  --panel: #e9f2ec;
+  --code-bg: #e1ece4;
+  --text: #1c2e24;
+  --text-body: #2d4236;
+  --text2: #546e5f;
+  --text-name: #2e4538;
+  --muted: #829b8d;
+  --muted-outline: #829b8d;
+  --outline-item: #4f6b5b;
+  --outline-dim: #7b9586;
+  --acc-a: #2f8f6b;
+  --acc-b: #4ea58b;
+  --acc-text: #277d5c;
+  --acc-purple: #2f8f6b;
+  --grad: linear-gradient(135deg, #2f8f6b, #54a895);
+  --selection: rgba(47, 143, 107, 0.26);
+  --doc-h2: #1d6449;
+  --doc-h3: #2a786a;
+  --doc-h4: #3e6b52;
+  --doc-strong: #133b2a;
+  --doc-em: #346b5c;
+  --doc-link: #22795c;
+  --doc-link-underline: rgba(34, 121, 92, 0.36);
+  --doc-code-text: #1f7261;
+  --doc-code-bg: rgba(31, 114, 97, 0.09);
+  --doc-code-border: rgba(31, 114, 97, 0.17);
+  --doc-quote-bg: rgba(47, 143, 107, 0.075);
+  --doc-table-stripe: rgba(47, 143, 107, 0.04);
+  --doc-table-hover: rgba(47, 143, 107, 0.085);
+}
+
+:root[data-atmosphere="aurora"] {
+  --desk: #090915;
+  --bg: #111122;
+  --chrome: #0c0c19;
+  --panel: #16162b;
+  --code-bg: #0d0d1c;
+  --border: rgba(164, 148, 255, 0.14);
+  --hair: rgba(164, 148, 255, 0.08);
+  --hair-strong: rgba(164, 148, 255, 0.1);
+  --text: #efeeff;
+  --text-body: #c0c2dc;
+  --text2: #9b9ec2;
+  --text-name: #dcdaf8;
+  --muted: #65688c;
+  --muted-outline: #65688c;
+  --outline-item: #a2a5c9;
+  --outline-dim: #6f7296;
+  --acc-a: #60b8f0;
+  --acc-b: #b18cff;
+  --acc-text: #b69bff;
+  --acc-purple: #c2a9ff;
+  --seg: rgba(177, 140, 255, 0.09);
+  --grad: linear-gradient(135deg, #4fa8e8, #a97fff, #e278b8);
+  --selection: rgba(169, 127, 255, 0.34);
+  --doc-h2: #9fd0ff;
+  --doc-h3: #c7a9ff;
+  --doc-h4: #f0a4d0;
+  --doc-strong: #f6f4ff;
+  --doc-em: #e6a8e0;
+  --doc-link: #7ac8ff;
+  --doc-link-underline: rgba(122, 200, 255, 0.42);
+  --doc-code-text: #f59ed4;
+  --doc-code-bg: rgba(245, 158, 212, 0.12);
+  --doc-code-border: rgba(245, 158, 212, 0.22);
+  --doc-quote-bg: rgba(169, 127, 255, 0.09);
+  --doc-table-stripe: rgba(169, 127, 255, 0.045);
+  --doc-table-hover: rgba(169, 127, 255, 0.11);
 }
 
 * {
@@ -79,13 +216,11 @@ body,
   color: var(--text);
 }
 
-/* Wide / maximized: slightly larger chrome & type (still readable, not cartoonish) */
 @media (min-width: 1400px) {
   :root {
     --ui-scale: 1.06;
     --titlebar-h: 40px;
     --status-h: 28px;
-    --outline-w: 200px;
     --prose-w: clamp(560px, 50vw, 980px);
   }
 }
@@ -95,7 +230,6 @@ body,
     --ui-scale: 1.1;
     --titlebar-h: 42px;
     --status-h: 30px;
-    --outline-w: 220px;
     --prose-w: clamp(640px, 48vw, 1080px);
   }
 }
