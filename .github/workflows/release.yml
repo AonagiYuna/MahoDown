@@ -16,6 +16,11 @@ on:
         required: false
         default: true
         type: boolean
+      linux_only:
+        description: 'Build and upload only Linux installers (AppImage / deb / rpm)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -34,13 +39,17 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag }}"
             INC_WIN="${{ inputs.include_windows }}"
+            LINUX_ONLY="${{ inputs.linux_only }}"
           else
             TAG="${{ github.ref_name }}"
             INC_WIN="true"
+            LINUX_ONLY="false"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-          if [ "$INC_WIN" = "true" ]; then
+          if [ "$LINUX_ONLY" = "true" ]; then
+            MATRIX='{"include":[{"label":"Linux x64 (AppImage / deb / rpm)","platform":"ubuntu-22.04","args":"","target":""}]}'
+          elif [ "$INC_WIN" = "true" ]; then
             MATRIX='{"include":[{"label":"Windows x64","platform":"windows-latest","args":"","target":""},{"label":"Linux x64 (AppImage / deb / rpm)","platform":"ubuntu-22.04","args":"","target":""},{"label":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"},{"label":"macOS Intel (x64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","target":"x86_64-apple-darwin"}]}'
           else
             MATRIX='{"include":[{"label":"Linux x64 (AppImage / deb / rpm)","platform":"ubuntu-22.04","args":"","target":""},{"label":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"},{"label":"macOS Intel (x64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","target":"x86_64-apple-darwin"}]}'
@@ -96,7 +105,9 @@ jobs:
             libssl-dev \
             libgtk-3-dev \
             libxdo-dev \
-            rpm
+            rpm \
+            xvfb \
+            xauth
 
       - uses: actions/setup-node@v4
         with:
@@ -115,17 +126,101 @@ jobs:
           npm ci
           npm ci --prefix src/editor-web
 
-      - name: Build and attach installers to GitHub Release
+      - name: Build and attach installers to GitHub Release (Windows / macOS)
+        if: matrix.platform != 'ubuntu-22.04'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPIMAGE_EXTRACT_AND_RUN: '1'
         with:
           tagName: ${{ needs.prepare.outputs.tag }}
           releaseName: "MahoDown ${{ needs.prepare.outputs.tag }}"
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Build Linux bundles (AppImage / deb / rpm)
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npm run tauri build
+
+      - name: Fix Linux AppImage permissions and smoke-test
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APPIMAGE=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
+          ABS_APPIMAGE="$(pwd)/$APPIMAGE"
+          WORK_DIR=$(mktemp -d)
+          echo "Repacking AppImage: $APPIMAGE"
+
+          (cd "$WORK_DIR" && APPIMAGE_EXTRACT_AND_RUN=1 "$ABS_APPIMAGE" --appimage-extract >/dev/null)
+          echo "=== Before permission fix ==="
+          ls -la "$WORK_DIR/squashfs-root/AppRun"*
+
+          # Fix Tauri x86_64 AppImage 0770 AppRun.wrapped bug (tauri-apps/tauri#16155)
+          chmod -R a+rX,go-w "$WORK_DIR/squashfs-root"
+          chmod 755 "$WORK_DIR/squashfs-root/AppRun"
+          if [ -e "$WORK_DIR/squashfs-root/AppRun.wrapped" ]; then
+            chmod 755 "$WORK_DIR/squashfs-root/AppRun.wrapped"
+          fi
+
+          # Remove blacklisted host graphics library (prevents Wayland EGL issues)
+          if [ -d "$WORK_DIR/squashfs-root/usr/lib" ]; then
+            find "$WORK_DIR/squashfs-root/usr/lib" -name 'libwayland-client.so*' -delete
+          fi
+
+          echo "=== After permission fix ==="
+          ls -la "$WORK_DIR/squashfs-root/AppRun"*
+
+          curl -fsSL -o "$WORK_DIR/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x "$WORK_DIR/appimagetool"
+
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$WORK_DIR/appimagetool" --no-appstream "$WORK_DIR/squashfs-root" "$ABS_APPIMAGE"
+          chmod 755 "$ABS_APPIMAGE"
+
+          # Verify repacked AppImage permissions
+          VERIFY_DIR=$(mktemp -d)
+          (cd "$VERIFY_DIR" && APPIMAGE_EXTRACT_AND_RUN=1 "$ABS_APPIMAGE" --appimage-extract >/dev/null)
+          echo "=== Verified repacked AppImage ==="
+          ls -la "$VERIFY_DIR/squashfs-root/AppRun"*
+          if [ -e "$VERIFY_DIR/squashfs-root/AppRun.wrapped" ]; then
+            MODE=$(stat -Lc '%a' "$VERIFY_DIR/squashfs-root/AppRun.wrapped")
+            echo "AppRun.wrapped mode: $MODE"
+            test "$MODE" = "755"
+          fi
+
+          # Smoke-test launching under Xvfb with LANG=C (expects timeout 124 = stayed alive cleanly)
+          set +e
+          LANG=C LC_ALL=C APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a timeout --kill-after=2s 8s "$ABS_APPIMAGE"
+          RC=$?
+          set -e
+          echo "Xvfb smoke test exit code: $RC"
+          if [ "$RC" -ne 124 ]; then
+            echo "ERROR: AppImage exited early with code $RC" >&2
+            exit 1
+          fi
+
+          rm -rf "$WORK_DIR" "$VERIFY_DIR"
+
+      - name: Upload Linux installers to GitHub Release
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+          )
+          echo "Uploading assets to $TAG:"
+          printf '  %s\n' "${ASSETS[@]}"
+          gh release upload "$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber
 
   finalize:
     name: Publish GitHub Release
