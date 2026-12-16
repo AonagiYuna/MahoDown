@@ -1,4 +1,5 @@
 export type EditorMode = 'src' | 'split' | 'rich';
+export type PlatformName = 'windows' | 'linux' | 'macos';
 
 export type AtmospherePreset = 'default' | 'sepia' | 'forest' | 'aurora';
 export type ProseFontPreset = 'sans' | 'serif' | 'kai';
@@ -47,6 +48,7 @@ export type DocTab = {
 export type UpdateCheckResult = {
   ok?: boolean;
   configured?: boolean;
+  canAutoInstall?: boolean;
   currentVersion?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
@@ -107,6 +109,7 @@ export type PendingRecovery = {
 };
 
 export type AppState = {
+  platform: PlatformName;
   view: 'welcome' | 'editor';
   mode: EditorMode;
   focus: boolean;
@@ -238,7 +241,15 @@ export const AI_PRESETS: Record<string, { baseUrl: string; model: string }> = {
   ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5' }
 };
 
+export function detectPlatform(): PlatformName {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+  if (ua.includes('mac os') || ua.includes('macintosh')) return 'macos';
+  if (ua.includes('linux') || ua.includes('x11')) return 'linux';
+  return 'windows';
+}
+
 export const state: AppState = {
+  platform: detectPlatform(),
   view: 'welcome',
   mode: 'rich',
   focus: false,
@@ -324,6 +335,18 @@ export const state: AppState = {
   pendingRecovery: null,
   splitRatio: 0.5
 };
+
+export function isMac(): boolean {
+  return state.platform === 'macos';
+}
+
+/** Format shortcut strings using native platform modifier (`⌘` on macOS, `Ctrl+` on Windows/Linux). */
+export function modKey(shortcut: string): string {
+  if (!isMac()) return shortcut;
+  return shortcut
+    .replace(/Ctrl\+Shift\+/g, '⇧⌘')
+    .replace(/Ctrl\+/g, '⌘');
+}
 
 export function escapeHtml(value: string): string {
   return value

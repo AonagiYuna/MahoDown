@@ -388,8 +388,14 @@ pub fn set_secret(host_id: &str, key: &str, value: &str) -> Result<(), String> {
     if value.is_empty() || value == "********" {
         return Ok(());
     }
+    let dir = secrets_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
     let name = format!("{host_id}_{key}");
-    let path = secrets_dir().join(name);
+    let path = dir.join(name);
     #[cfg(target_os = "windows")]
     if let Some(protected) = dpapi::protect(value.as_bytes()) {
         let encoded = format!(
@@ -399,7 +405,13 @@ pub fn set_secret(host_id: &str, key: &str, value: &str) -> Result<(), String> {
         return fs::write(path, encoded).map_err(|e| e.to_string());
     }
     let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, value.as_bytes());
-    fs::write(path, encoded).map_err(|e| e.to_string())
+    fs::write(&path, encoded).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 pub fn get_secret(host_id: &str, key: &str) -> Option<String> {

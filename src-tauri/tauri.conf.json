@@ -34,6 +34,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Office",
+    "shortDescription": "Lightweight local-first Markdown editor",
+    "longDescription": "MahoDown is a fast, lightweight, local-first Markdown desktop editor with Source, Split, and Rich modes, Mermaid diagrams, live external sync, and multi-format export.",
     "fileAssociations": [
       {
         "ext": ["md", "markdown"],
@@ -48,6 +51,7 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.png",
+      "icons/icon.icns",
       "icons/icon.ico"
     ],
     "windows": {

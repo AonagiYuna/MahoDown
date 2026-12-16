@@ -32,6 +32,7 @@ pub struct AppState {
     pub current_file: Mutex<Option<String>>,
     pub is_dirty: Mutex<bool>,
     pub allow_close: AtomicBool,
+    pub frontend_ready: AtomicBool,
     pub watched_files: Mutex<HashMap<String, WatchedMeta>>,
     /// File path passed on the command line (file association / "open with").
     /// Consumed once by the frontend via app:editorReady.
@@ -46,6 +47,7 @@ impl Default for AppState {
             current_file: Mutex::new(None),
             is_dirty: Mutex::new(false),
             allow_close: AtomicBool::new(false),
+            frontend_ready: AtomicBool::new(false),
             watched_files: Mutex::new(HashMap::new()),
             launch_file: Mutex::new(None),
             launch_markdown: Mutex::new(None),
@@ -466,6 +468,7 @@ fn read_pending_recovery() -> Option<Value> {
 }
 
 fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
+    state.frontend_ready.store(true, Ordering::SeqCst);
     let open = state.launch_file.lock().unwrap().take();
     let mut markdown = state.launch_markdown.lock().unwrap().take();
     let mut settings = load_settings();
@@ -494,6 +497,7 @@ fn editor_ready(app: &AppHandle, state: &AppState) -> Result<Value, String> {
 
     Ok(json!({
         "isReady": true,
+        "platform": std::env::consts::OS,
         "captionInsetPx": 0,
         "openPath": open,
         "markdown": md_out,

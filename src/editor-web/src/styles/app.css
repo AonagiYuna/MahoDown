@@ -2793,10 +2793,12 @@
   bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
+  background: var(--panel);
   background: color-mix(in srgb, var(--panel) 84%, transparent);
   backdrop-filter: blur(16px) saturate(1.25);
   -webkit-backdrop-filter: blur(16px) saturate(1.25);
-  border: 1px solid color-mix(in srgb, var(--acc-b) 34%, var(--border));
+  border: 1px solid var(--border);
+  border-color: color-mix(in srgb, var(--acc-b) 34%, var(--border));
   box-shadow:
     0 8px 28px rgba(15, 16, 28, 0.16),
     0 0 20px rgba(157, 140, 240, 0.14);
@@ -2865,6 +2867,7 @@
 
 .focus-mini-btn.on {
   background: var(--grad-soft);
+  border-color: var(--acc-b);
   border-color: color-mix(in srgb, var(--acc-b) 45%, transparent);
   color: var(--acc-text);
   font-weight: 600;
@@ -3963,4 +3966,22 @@
 .prose .md-callout,
 .prose .md-frontmatter {
   contain: layout style;
+}
+
+/* ==================== Platform-Specific Chrome (macOS Traffic Lights / Linux Borderless Frame) ==================== */
+:root[data-platform="macos"] .win-controls {
+  display: none !important;
+}
+
+:root[data-platform="macos"] .title-left {
+  padding-left: 78px;
+}
+
+:root[data-platform="macos"] .app-menu {
+  left: 78px;
+}
+
+:root[data-platform="linux"] .shell,
+:root[data-platform="linux"] .welcome {
+  box-shadow: inset 0 0 0 1px var(--hair-strong);
 }

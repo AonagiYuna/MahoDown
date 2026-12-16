@@ -39,6 +39,7 @@ import {
   formatRelative,
   formatTimer,
   hatSvg,
+  modKey,
   state,
   type AtmospherePreset,
   type AutoSaveMode,
@@ -46,6 +47,7 @@ import {
   type EditorMode,
   type MonoFontPreset,
   type PendingRecovery,
+  type PlatformName,
   type ProseFontPreset,
   type RecentItem,
   type SettingsPayload,
@@ -242,16 +244,16 @@ async function applyWindowLayoutForView(view: 'welcome' | 'editor'): Promise<voi
 const BOOT_CACHE_KEY = 'maho.bootCache';
 
 const PROSE_FONT_MAP: Record<ProseFontPreset, string> = {
-  sans: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif',
-  serif: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", Georgia, serif',
-  kai: '"LXGW WenKai", "Kaiti SC", "KaiTi", "STKaiti", "Songti SC", serif'
+  sans: '"Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", "WenQuanYi Micro Hei", system-ui, sans-serif',
+  serif: '"Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif',
+  kai: '"LXGW WenKai", "Kaiti SC", "STKaiti", "AR PL UKai CN", "KaiTi", "Songti SC", serif'
 };
 
 const MONO_FONT_MAP: Record<MonoFontPreset, string> = {
-  cascadia: '"Cascadia Mono", "Consolas", "Sarasa Mono SC", monospace',
-  jetbrains: '"JetBrains Mono", "Cascadia Mono", "Consolas", monospace',
-  fira: '"Fira Code", "Cascadia Mono", "Consolas", monospace',
-  consolas: '"Consolas", "Courier New", monospace'
+  cascadia: '"Cascadia Mono", "SF Mono", "Ubuntu Mono", "DejaVu Sans Mono", "Consolas", "Sarasa Mono SC", monospace',
+  jetbrains: '"JetBrains Mono", "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", "Consolas", monospace',
+  fira: '"Fira Code", "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", "Consolas", monospace',
+  consolas: '"Consolas", "SF Mono", "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace'
 };
 
 function readBootCache(): Record<string, unknown> {
@@ -1960,6 +1962,7 @@ function setMode(mode: EditorMode): void {
 // ==================== Menu & Command Palette ====================
 
 function renderAppMenuHtml(): string {
+  const k = (s: string) => escapeHtml(modKey(s));
   const themeSeg = (id: 'system' | 'light' | 'dark', label: string) =>
     `<button type="button" class="menu-theme-opt ${state.themePreference === id ? 'active' : ''}" data-theme-pref="${id}">${label}</button>`;
 
@@ -1967,13 +1970,13 @@ function renderAppMenuHtml(): string {
   <div class="menu-backdrop" data-menu-backdrop></div>
   <div class="app-menu" role="menu" aria-label="主菜单">
     <div class="menu-section-label">文件</div>
-    <button type="button" class="menu-item" data-menu="new">新建标签<span class="kbd">Ctrl+T</span></button>
-    <button type="button" class="menu-item" data-menu="open">打开文件…<span class="kbd">Ctrl+O</span></button>
+    <button type="button" class="menu-item" data-menu="new">新建标签<span class="kbd">${k('Ctrl+T')}</span></button>
+    <button type="button" class="menu-item" data-menu="open">打开文件…<span class="kbd">${k('Ctrl+O')}</span></button>
     <button type="button" class="menu-item" data-menu="open-folder">打开文件夹…</button>
-    <button type="button" class="menu-item" data-menu="save">保存<span class="kbd">Ctrl+S</span></button>
-    <button type="button" class="menu-item" data-menu="saveas">另存为…<span class="kbd">Ctrl+Shift+S</span></button>
+    <button type="button" class="menu-item" data-menu="save">保存<span class="kbd">${k('Ctrl+S')}</span></button>
+    <button type="button" class="menu-item" data-menu="saveas">另存为…<span class="kbd">${k('Ctrl+Shift+S')}</span></button>
     <div class="menu-section-label" style="margin-top:4px">导出 / 打印</div>
-    <button type="button" class="menu-item" data-menu="print">打印 / PDF…<span class="kbd">Ctrl+P</span></button>
+    <button type="button" class="menu-item" data-menu="print">打印 / PDF…<span class="kbd">${k('Ctrl+P')}</span></button>
     <div class="menu-item menu-parent" tabindex="0" role="menuitem" aria-haspopup="true">
       <span>导出</span><span class="chev">›</span>
       <div class="menu-sub" role="menu" aria-label="导出格式">
@@ -2004,8 +2007,8 @@ function renderAppMenuHtml(): string {
     </div>
 
     <div class="menu-section-label menu-section-divider">工具</div>
-    <button type="button" class="menu-item" data-menu="search">查找 / 正则…<span class="kbd">Ctrl+F</span></button>
-    <button type="button" class="menu-item" data-menu="replace">替换…<span class="kbd">Ctrl+H</span></button>
+    <button type="button" class="menu-item" data-menu="search">查找 / 正则…<span class="kbd">${k('Ctrl+F')}</span></button>
+    <button type="button" class="menu-item" data-menu="replace">替换…<span class="kbd">${k('Ctrl+H')}</span></button>
     <div class="menu-item menu-parent" tabindex="0" role="menuitem" aria-haspopup="true">
       <span>图片与排版</span><span class="chev">›</span>
       <div class="menu-sub" role="menu" aria-label="图片与排版">
@@ -2023,8 +2026,8 @@ function renderAppMenuHtml(): string {
         <button type="button" class="menu-item" data-menu="ai-translate">翻译选中</button>
       </div>
     </div>
-    <button type="button" class="menu-item" data-menu="history">版本历史<span class="kbd">Ctrl+Shift+H</span></button>
-    <button type="button" class="menu-item" data-menu="settings">设置…<span class="kbd">Ctrl+,</span></button>
+    <button type="button" class="menu-item" data-menu="history">版本历史<span class="kbd">${k('Ctrl+Shift+H')}</span></button>
+    <button type="button" class="menu-item" data-menu="settings">设置…<span class="kbd">${k('Ctrl+,')}</span></button>
 
     <div class="menu-section-label menu-section-divider">帮助</div>
     <button type="button" class="menu-item" data-menu="shortcuts">快捷键一览</button>
@@ -2853,7 +2856,7 @@ function mountEditorShell(): void {
       <div data-status-saved>尚未保存</div>
       <div data-status-mode></div>
       <div class="spacer accent" data-status-host>图床 ${hostLabel} ✦</div>
-      <div>Ctrl+K 命令</div>
+      <div>${escapeHtml(modKey('Ctrl+K'))} 命令</div>
       <div>UTF-8</div>
     </div>
   </div>`;
@@ -3269,6 +3272,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (state.themePreference === 'system') applyTheme();
 });
 
+document.documentElement.dataset.platform = state.platform;
 applyBootCache();
 applyTheme();
 scheduleAutoSnapshot();
@@ -3319,6 +3323,7 @@ void (async () => {
   try {
     const ready = await sendBridgeRequest<{
       isReady?: boolean;
+      platform?: string;
       captionInsetPx?: number;
       openPath?: string | null;
       markdown?: string | null;
@@ -3327,6 +3332,10 @@ void (async () => {
       recovery?: PendingRecovery | null;
     }>('app:editorReady', { isReady: true });
     state.isReady = true;
+    if (ready?.platform === 'windows' || ready?.platform === 'linux' || ready?.platform === 'macos') {
+      state.platform = ready.platform as PlatformName;
+      document.documentElement.dataset.platform = state.platform;
+    }
     state.captionInset =
       typeof ready?.captionInsetPx === 'number' && ready.captionInsetPx > 0 ? ready.captionInsetPx : 0;
 
@@ -3369,7 +3378,10 @@ void (async () => {
   mountCurrentView();
   void focusWindow();
   warmEditorChunks();
-  showToast('Ctrl+K 命令 · Ctrl+E 专注 · Ctrl+T 新标签 · Ctrl+F 正则查找', 3600);
+  showToast(
+    `${modKey('Ctrl+K')} 命令 · ${modKey('Ctrl+E')} 专注 · ${modKey('Ctrl+T')} 新标签 · ${modKey('Ctrl+F')} 正则查找`,
+    3600
+  );
 })();
 
 void (async () => {

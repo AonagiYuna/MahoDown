@@ -17,6 +17,17 @@ use bridge::{bridge_dispatch, hash_bytes, AppState};
 use serde_json::json;
 use tauri::{Emitter, Manager, WindowEvent};
 
+fn is_markdown_path(p: &Path) -> bool {
+    p.is_file()
+        && matches!(
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("md") | Some("markdown") | Some("txt")
+        )
+}
+
 fn find_markdown_arg<I, S>(args: I) -> Option<String>
 where
     I: IntoIterator<Item = S>,
@@ -24,16 +35,7 @@ where
 {
     args.into_iter().skip(1).find_map(|a| {
         let s = a.as_ref();
-        let p = Path::new(s);
-        if p.is_file()
-            && matches!(
-                p.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_ascii_lowercase())
-                    .as_deref(),
-                Some("md") | Some("markdown") | Some("txt")
-            )
-        {
+        if is_markdown_path(Path::new(s)) {
             Some(s.to_string())
         } else {
             None
@@ -148,6 +150,14 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            {
+                // Attach standard macOS Edit menu so Cmd+C/V/X/A/Z work natively in WKWebView.
+                if let Ok(menu) = tauri::menu::Menu::default(app.handle()) {
+                    let _ = app.set_menu(menu);
+                }
+            }
+
             spawn_file_watcher(app.handle().clone(), Arc::clone(&state_for_watch));
 
             if let Some(win) = app.get_webview_window("main") {
@@ -168,6 +178,28 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![bridge_dispatch])
-        .run(tauri::generate_context!())
-        .expect("error while running MahoDown");
+        .build(tauri::generate_context!())
+        .expect("error while building MahoDown")
+        .run(|_app_handle, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                for url in urls {
+                    if let Ok(path) = url.to_file_path() {
+                        if is_markdown_path(&path) {
+                            if let Some(p) = path.to_str() {
+                                let state = _app_handle.state::<Arc<AppState>>();
+                                if state.frontend_ready.load(Ordering::SeqCst) {
+                                    let _ = _app_handle
+                                        .emit("app:openExternalFile", json!({ "filePath": p }));
+                                } else {
+                                    *state.launch_file.lock().unwrap() = Some(p.to_string());
+                                    *state.launch_markdown.lock().unwrap() =
+                                        fs::read_to_string(p).ok();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
 }

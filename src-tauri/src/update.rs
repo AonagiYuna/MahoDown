@@ -4,7 +4,9 @@
 //! Publish updates by creating a GitHub Release with tag `vX.Y.Z` and attaching
 //! `MahoDown_*_x64-setup.exe` (NSIS) or the MSI.
 
+#[cfg(target_os = "windows")]
 use std::fs;
+#[cfg(target_os = "windows")]
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -82,6 +84,7 @@ fn version_of_tag(tag: &str) -> &str {
     tag.trim().trim_start_matches('v').trim_start_matches('V')
 }
 
+#[allow(dead_code)]
 fn setup_download_url(tag: &str, version: &str) -> String {
     let tagged = if tag.starts_with('v') || tag.starts_with('V') {
         tag.to_string()
@@ -289,16 +292,23 @@ pub fn check_update() -> Result<Value, String> {
         format!("已是最新版本 v{current}")
     };
 
+    let download_url = if cfg!(target_os = "windows") {
+        setup_download_url(tag, ver)
+    } else {
+        info.html_url.clone()
+    };
+
     Ok(json!({
         "ok": true,
         "configured": true,
+        "canAutoInstall": cfg!(target_os = "windows"),
         "currentVersion": current,
         "latestVersion": ver,
         "updateAvailable": update_available,
         "tagName": tag,
         "releaseName": info.name,
         "htmlUrl": info.html_url,
-        "downloadUrl": setup_download_url(tag, ver),
+        "downloadUrl": download_url,
         "notes": info.notes,
         "message": message,
         "repoUrl": repo_web_url(),
@@ -306,12 +316,14 @@ pub fn check_update() -> Result<Value, String> {
     }))
 }
 
+#[cfg(target_os = "windows")]
 fn download_url_allowed(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     u.starts_with("https://")
         && (u.contains("github.com/") || u.contains("githubusercontent.com/"))
 }
 
+#[cfg(target_os = "windows")]
 fn download_installer(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -339,22 +351,15 @@ fn download_installer(
     Ok(path)
 }
 
+#[cfg(target_os = "windows")]
 fn launch_installer(path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new(path)
-            .spawn()
-            .map_err(|e| format!("无法启动安装程序：{e}"))?;
-        return Ok(());
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = path;
-        Err("当前平台请从 Releases 手动安装".into())
-    }
+    std::process::Command::new(path)
+        .spawn()
+        .map_err(|e| format!("无法启动安装程序：{e}"))?;
+    Ok(())
 }
 
-/// Re-fetch latest, compare versions, download installer, launch it, then quit.
+/// Re-fetch latest, compare versions, download installer on Windows or open Releases page on Linux/macOS.
 pub fn apply_update(app: &AppHandle) -> Result<Value, String> {
     let current = env!("CARGO_PKG_VERSION");
     if !repo_configured() {
@@ -374,21 +379,37 @@ pub fn apply_update(app: &AppHandle) -> Result<Value, String> {
         }));
     }
 
-    let url = setup_download_url(tag, latest);
-    let path = download_installer(&client, &url, latest)?;
-    launch_installer(&path)?;
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(700));
-        app.exit(0);
-    });
-    Ok(json!({
-        "ok": true,
-        "installing": true,
-        "currentVersion": current,
-        "latestVersion": latest,
-        "message": format!("正在安装 v{latest}，应用即将退出"),
-    }))
+    #[cfg(target_os = "windows")]
+    {
+        let url = setup_download_url(tag, latest);
+        let path = download_installer(&client, &url, latest)?;
+        launch_installer(&path)?;
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            app.exit(0);
+        });
+        Ok(json!({
+            "ok": true,
+            "installing": true,
+            "currentVersion": current,
+            "latestVersion": latest,
+            "message": format!("正在安装 v{latest}，应用即将退出"),
+        }))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        open_external(&info.html_url)?;
+        Ok(json!({
+            "ok": true,
+            "installing": false,
+            "currentVersion": current,
+            "latestVersion": latest,
+            "message": format!("已打开 v{latest} 发布页，请下载对应系统安装包"),
+        }))
+    }
 }
 
 pub fn open_external(url: &str) -> Result<(), String> {

@@ -1,0 +1,103 @@
+name: Release (Windows · Linux · macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '目标 Release 标签名（例如 v0.2.0）'
+        required: true
+        default: 'v0.2.0'
+        type: string
+      include_windows:
+        description: '同时重新构建 Windows 安装包（若已手动上传可取消勾选）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      tag: ${{ steps.set-matrix.outputs.tag }}
+    steps:
+      - id: set-matrix
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            INC_WIN="${{ inputs.include_windows }}"
+          else
+            TAG="${{ github.ref_name }}"
+            INC_WIN="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if [ "$INC_WIN" = "true" ]; then
+            MATRIX='{"include":[{"label":"Windows x64","platform":"windows-latest","args":"","target":""},{"label":"Linux x64 (AppImage / deb / rpm)","platform":"ubuntu-22.04","args":"","target":""},{"label":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"},{"label":"macOS Intel (x64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","target":"x86_64-apple-darwin"}]}'
+          else
+            MATRIX='{"include":[{"label":"Linux x64 (AppImage / deb / rpm)","platform":"ubuntu-22.04","args":"","target":""},{"label":"macOS Apple Silicon (aarch64)","platform":"macos-latest","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"},{"label":"macOS Intel (x64)","platform":"macos-latest","args":"--target x86_64-apple-darwin","target":"x86_64-apple-darwin"}]}'
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  publish-tauri:
+    name: Build ${{ matrix.label }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libxdo-dev \
+            rpm
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix src/editor-web
+
+      - name: Build and attach installers to GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        with:
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseName: "MahoDown ${{ needs.prepare.outputs.tag }}"
+          releaseBody: "下载对应平台的安装程序。macOS 未签名版本首次运行如遇 Gatekeeper 提示，请执行 `xattr -cr /Applications/MahoDown.app`。"
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

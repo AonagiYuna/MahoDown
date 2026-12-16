@@ -9,6 +9,7 @@ import {
   hatSvg,
   hostConfig,
   kindLabel,
+  modKey,
   setHostField,
   state,
   type AtmospherePreset,
@@ -388,33 +389,36 @@ function renderSettingsHtml(): string {
   } else if (state.settingsTab === 'history') {
     content = renderHistoryListPanel();
   } else if (state.settingsTab === 'shortcuts') {
+    const k = (s: string) => escapeHtml(modKey(s));
     content = `
       <h2>快捷键</h2>
-      <div class="field-row"><label>命令面板</label><div>Ctrl+K（↑/↓ 选择 · Enter 执行）</div></div>
-      <div class="field-row"><label>新建 / 新标签</label><div>Ctrl+N / Ctrl+T</div></div>
-      <div class="field-row"><label>关闭 / 切换标签</label><div>Ctrl+W / Ctrl+Tab</div></div>
-      <div class="field-row"><label>打开 / 保存 / 另存为</label><div>Ctrl+O / Ctrl+S / Ctrl+Shift+S</div></div>
-      <div class="field-row"><label>专注模式</label><div>Ctrl+E</div></div>
-      <div class="field-row"><label>跳转到行</label><div>Ctrl+G</div></div>
-      <div class="field-row"><label>版本历史</label><div>Ctrl+Shift+H</div></div>
-      <div class="field-row"><label>查找 / 替换 / 下一个</label><div>Ctrl+F / Ctrl+H / F3</div></div>
-      <div class="field-row"><label>加粗 / 斜体 / 删除线</label><div>Ctrl+B / Ctrl+I / Ctrl+Shift+X</div></div>
-      <div class="field-row"><label>行内代码 / 代码块</label><div>Ctrl+Shift+K / Ctrl+Shift+C</div></div>
-      <div class="field-row"><label>高亮 / 引用 / 链接</label><div>Ctrl+Shift+M / Ctrl+Shift+Q / Ctrl+Shift+L</div></div>
-      <div class="field-row"><label>标题 H1~H6 / 清除</label><div>Ctrl+1~6 / Ctrl+0</div></div>
-      <div class="field-row"><label>打印 / 设置 / 关闭面板</label><div>Ctrl+P / Ctrl+, / Esc</div></div>`;
+      <div class="field-row"><label>命令面板</label><div>${k('Ctrl+K')}（↑/↓ 选择 · Enter 执行）</div></div>
+      <div class="field-row"><label>新建 / 新标签</label><div>${k('Ctrl+N')} / ${k('Ctrl+T')}</div></div>
+      <div class="field-row"><label>关闭 / 切换标签</label><div>${k('Ctrl+W')} / ${k('Ctrl+Tab')}</div></div>
+      <div class="field-row"><label>打开 / 保存 / 另存为</label><div>${k('Ctrl+O')} / ${k('Ctrl+S')} / ${k('Ctrl+Shift+S')}</div></div>
+      <div class="field-row"><label>专注模式</label><div>${k('Ctrl+E')}</div></div>
+      <div class="field-row"><label>跳转到行</label><div>${k('Ctrl+G')}</div></div>
+      <div class="field-row"><label>版本历史</label><div>${k('Ctrl+Shift+H')}</div></div>
+      <div class="field-row"><label>查找 / 替换 / 下一个</label><div>${k('Ctrl+F')} / ${k('Ctrl+H')} / F3</div></div>
+      <div class="field-row"><label>加粗 / 斜体 / 删除线</label><div>${k('Ctrl+B')} / ${k('Ctrl+I')} / ${k('Ctrl+Shift+X')}</div></div>
+      <div class="field-row"><label>行内代码 / 代码块</label><div>${k('Ctrl+Shift+K')} / ${k('Ctrl+Shift+C')}</div></div>
+      <div class="field-row"><label>高亮 / 引用 / 链接</label><div>${k('Ctrl+Shift+M')} / ${k('Ctrl+Shift+Q')} / ${k('Ctrl+Shift+L')}</div></div>
+      <div class="field-row"><label>标题 H1~H6 / 清除</label><div>${k('Ctrl+1')}~6 / ${k('Ctrl+0')}</div></div>
+      <div class="field-row"><label>打印 / 设置 / 关闭面板</label><div>${k('Ctrl+P')} / ${k('Ctrl+,')} / Esc</div></div>`;
   } else {
+    const osLabel =
+      state.platform === 'macos' ? 'macOS' : state.platform === 'linux' ? 'Linux' : 'Windows';
     content = `
       <h2>通用</h2>
       <p class="desc">MahoDown v${__APP_VERSION__} · 小巧精致的 Markdown 编辑器</p>
       <div class="field-row"><label>语言</label><div>简体中文</div></div>
-      <div class="field-row"><label>壳</label><div>Tauri 2 · 跨平台</div></div>
+      <div class="field-row"><label>平台</label><div>Tauri 2 · ${osLabel}</div></div>
       <div class="field-row"><label>编辑器</label><div>Milkdown Crepe · CodeMirror 6 · KaTeX · Mermaid</div></div>
       <div class="field-row"><label>自动快照</label><div>${state.autoSnapshotMinutes > 0 ? `每 ${state.autoSnapshotMinutes} 分钟` : '已关闭'}</div></div>
       <div class="field-row"><label>更新</label><div>
         <button type="button" class="btn-secondary" data-action="check-update" style="height:28px;padding:0 10px;font-size:12px">检查更新</button>
       </div></div>
-      <p class="desc" style="margin-top:10px">菜单「检查更新」会对比当前版本与 GitHub Releases；有新版本可在软件内下载安装。</p>`;
+      <p class="desc" style="margin-top:10px">菜单「检查更新」会对比当前版本与 GitHub Releases；${state.platform === 'windows' ? '有新版本可在软件内下载安装。' : '有新版本可一键前往 Releases 页面下载对应系统安装包。'}</p>`;
   }
 
   return `
@@ -460,7 +464,7 @@ function renderPaletteListHtml(items: PaletteItem[]): string {
       (item, index) => `
       <button class="palette-item ${index === idx ? 'active' : ''}" type="button" data-palette-run="${item.id}" data-palette-idx="${index}">
         ${escapeHtml(item.label)}
-        <span class="kbd">${item.kbd ?? ''}</span>
+        <span class="kbd">${item.kbd ? escapeHtml(modKey(item.kbd)) : ''}</span>
       </button>`
     )
     .join('');
@@ -514,10 +518,10 @@ function renderUpdateDialogHtml(): string {
       ${verLine}
       ${notesHtml}
       <div class="update-actions">
-        ${info.updateAvailable ? `<button type="button" class="btn-primary" data-update-apply>立即更新</button>` : ''}
+        ${info.updateAvailable && info.canAutoInstall !== false ? `<button type="button" class="btn-primary" data-update-apply>立即更新</button>` : ''}
         ${
           browserUrl
-            ? `<button type="button" class="${info.updateAvailable ? 'btn-secondary' : 'btn-primary'}" data-update-open="${escapeHtml(browserUrl)}">${info.updateAvailable ? '浏览器下载' : '打开 Releases'}</button>`
+            ? `<button type="button" class="${info.updateAvailable && info.canAutoInstall !== false ? 'btn-secondary' : 'btn-primary'}" data-update-open="${escapeHtml(browserUrl)}">${info.updateAvailable ? '前往 Releases 下载' : '打开 Releases'}</button>`
             : ''
         }
         <button type="button" class="btn-secondary" data-update-close>关闭</button>

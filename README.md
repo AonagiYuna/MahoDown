@@ -15,7 +15,7 @@
   </a>
   <img src="https://img.shields.io/badge/Installer-4.56%20MB-3f9e7d?style=for-the-badge" alt="Installer Size 4.56 MB" />
   <img src="https://img.shields.io/badge/Tauri%202-Rust%20%2B%20TS-5b8fdd?style=for-the-badge" alt="Tauri 2 Rust + TypeScript" />
-  <img src="https://img.shields.io/badge/Windows-x64-4a78c2?style=for-the-badge&logo=windows" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-4a78c2?style=for-the-badge" alt="Windows | Linux | macOS" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-9d8cf0?style=for-the-badge" alt="MIT License" />
   </a>
@@ -253,23 +253,43 @@ flowchart LR
 
 ## 🚀 安装与使用
 
-### 方式一：直接下载安装包（推荐 · Windows x64）
+### 方式一：直接下载安装包（Windows · Linux · macOS）
 
-1. 前往 [**GitHub Releases**](https://github.com/AonagiYuna/MahoDown/releases/latest) 下载 `MahoDown_*_x64-setup.exe`（NSIS 约 `4.56 MB`）或 `.msi` 安装包。
-2. 安装后可将系统 `.md` 文件默认打开方式关联到 **MahoDown**，双击即可秒开编辑。
-3. Windows 10 / 11 通常已预装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)；后续可在主菜单「帮助 → 检查更新」一键在线升级。
+前往 [**GitHub Releases**](https://github.com/AonagiYuna/MahoDown/releases/latest) 按你的系统下载：
+
+- **Windows（x64）**：下载 `MahoDown_*_x64-setup.exe`（NSIS 约 `4.56 MB`，推荐，支持软件内一键更新）或 `.msi` 安装包。Win10/11 通常已预装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+- **Linux（x64）**：提供 `.AppImage`（`chmod +x MahoDown_*.AppImage` 即可运行）、`.deb`（Ubuntu / Debian：`sudo apt install ./MahoDown_*.deb`）与 `.rpm`（Fedora / openSUSE）。
+- **macOS（Apple Silicon & Intel）**：下载对应架构的 `.dmg`（`aarch64` / `x64`）拖入「应用程序」。
+
+> [!NOTE]
+> **macOS 首次运行提示**：由于个人开源项目暂未购买 Apple Developer 签名证书，若首次打开提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离属性即可正常运行：
+> ```bash
+> xattr -cr /Applications/MahoDown.app
+> ```
 
 <details>
 <summary><strong>可选配置说明（图床 & AI 助手）</strong></summary>
 
 - **图床配置**（「设置 → 图床与上传」）：默认使用文档旁 `./img` 相对路径，开箱即用；也可按需切换至 **GitHub / PicGo / S3 (含 R2、阿里云 OSS) / SM.MS / 自定义 API**，并支持一键把本文全部本地图片迁移上传，或扫描清理未引用孤儿图片。
-- **AI 助手**（「设置 → AI」）：支持任意 OpenAI 协议接口，内置 **DeepSeek / OpenAI / Kimi / 硅基流动 / Ollama** 一键预设（本地 Ollama 无需填写 API Key）。所有 Key 均通过 Windows DPAPI 加密保存在本机，不配置完全不影响写作。
+- **AI 助手**（「设置 → AI」）：支持任意 OpenAI 协议接口，内置 **DeepSeek / OpenAI / Kimi / 硅基流动 / Ollama** 一键预设（本地 Ollama 无需填写 API Key）。Windows 下通过 DPAPI 系统级加密存储，Linux / macOS 下自动施加 `0600` 仅当前用户可读权限；不配置完全不影响写作。
 
 </details>
 
 ### 方式二：从源码开发与打包
 
 环境要求：**Node.js 20+** 与 **Rust（rustup）**。
+
+<details>
+<summary><strong>Linux 源码编译前置依赖（Ubuntu / Debian）</strong></summary>
+
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+  patchelf libssl-dev libgtk-3-dev libxdo-dev build-essential
+```
+
+</details>
 
 ```bash
 # 1. 安装依赖（根目录与前端子包）
@@ -284,12 +304,12 @@ npm run typecheck --prefix src/editor-web
 npm run web:test
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 4. 构建 Windows Release 安装包（NSIS + MSI）
+# 4. 本地构建当前平台 Release 安装包
 npm run build
 ```
 
 > [!NOTE]
-> 构建产物输出至 `src-tauri/target/release/bundle/`。更多手工验收场景可参阅 [测试清单 (docs/TEST.md)](docs/TEST.md)。
+> 仓库已配置 [GitHub Actions 三端自动发布流水线](.github/workflows/release.yml)：每次推送 `v*` 标签（或在 Actions 中手动触发 `workflow_dispatch`），云端将自动并行构建 **Windows / Linux / macOS** 安装包并上传至 GitHub Release。更多手工验收场景可参阅 [测试清单 (docs/TEST.md)](docs/TEST.md)。
 
 ---
 

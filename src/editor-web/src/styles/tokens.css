@@ -31,10 +31,10 @@
   --prose-w: clamp(480px, 56vw, 920px);
   --prose-pad-x: clamp(24px, 4vw, 64px);
   --ui-scale: 1;
-  --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-ui: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", "WenQuanYi Micro Hei", system-ui, sans-serif;
   --font-prose: var(--font-ui);
-  --font-serif: "Songti SC", "SimSun", "Noto Serif CJK SC", "STSong", serif;
-  --font-mono: "Cascadia Mono", "Consolas", "Sarasa Mono SC", monospace;
+  --font-serif: "Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --font-mono: "Cascadia Mono", "SF Mono", "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono", "Consolas", "Sarasa Mono SC", monospace;
   --grad: linear-gradient(135deg, #5b8fdd, #9d8cf0);
   --grad-soft: linear-gradient(135deg, rgba(91, 143, 221, 0.12), rgba(157, 140, 240, 0.14));
   --selection: rgba(157, 140, 240, 0.32);
